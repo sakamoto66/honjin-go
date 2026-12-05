@@ -106,7 +106,7 @@ Read this before you use the skill. It starts several coding agents that act on 
 
 **What the scripts change on your machine**
 
-- `pt.py` turns on agmsg's `agmsgd` delivery for the project directory and the directories where it starts agents, unless it is already on or another choice was made there. agmsg registers a background service that starts at login for this (`~/.agents/skills/agmsg/scripts/agmsg daemon disable` stops and removes it, for every project that uses `agmsgd`).
+- `pt.py` turns on agmsg's `agmsgd` delivery for the project directory and the directories where it starts agents, unless it is already on or another choice was made there. agmsg registers a background service that starts at login for this (`~/.agents/skills/agmsg/scripts/agmsg daemon disable` stops and removes it, for every project that uses `agmsgd`). agmsgd does not deliver notifications to OpenCode; after sending an agmsg to an OpenCode member, send a brief Herdr wake-up to that member's pane. Keep the message itself in agmsg.
 - agmsg also writes its hooks into the project and the group worktrees: `.claude/settings.local.json` (Claude Code), `.agent/rules/agmsg.md` (Antigravity) or `.opencode/rules/agmsg.md` (OpenCode). The skill does not add them to git's exclude list; check before committing.
 - For Antigravity agents, if the project is already in `trustedWorkspaces` of the Antigravity CLI settings, `pt.py` adds the group's worktree to that list.
 - `pt.py` creates git worktrees and branches, edits `.git/info/exclude`, and creates, renames and closes herdr panes and spaces.
