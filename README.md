@@ -10,19 +10,11 @@ You talk to `pm`. `pm` creates a group for each mission, with goals that can be 
 
 ## Installation
 
-Install the skill globally with the [skills CLI](https://github.com/vercel-labs/skills) (needs [Node.js](https://nodejs.org/en/download) 22.20 or later):
+Install the skill globally with the [skills CLI](https://github.com/vercel-labs/skills):
 
 ```bash
-npx skills add sakamoto66/project-team-skill -g -a claude-code -a antigravity -y
+npx skills add sakamoto66/project-team-skill -g
 ```
-
-This puts the files in `~/.agents/skills/project-team/` and links them from `~/.claude/skills/project-team` (Claude Code) and `~/.gemini/config/skills/project-team` (Antigravity).
-
-The skill refers to `~/.agents/skills/project-team/` by that fixed path, so:
-
-- Keep both `-a` options, even if you use only one of the two CLIs. With a single `-a`, the skills CLI (checked with 1.10.1) copies the files into that agent's own folder instead.
-- Do not add `--copy`, for the same reason.
-- Install globally (`-g`). A project-level install does not match the path.
 
 Check that the script runs:
 
@@ -30,13 +22,13 @@ Check that the script runs:
 python3 ~/.agents/skills/project-team/scripts/pt.py --help
 ```
 
-To update, run the install command again. To remove:
+To remove:
 
 ```bash
 npx skills remove project-team -g
 ```
 
-This removes only the skill's files. The `agmsgd` background service, the hooks written into your projects, the entries added to `trustedWorkspaces`, the worktrees and branches (`~/.project-team-wt/`), `.project-team/`, its line in `.git/info/exclude` and the agmsg teams remain; see [Permissions and safety](#permissions-and-safety). Note that `agmsg daemon disable` also affects other projects that use `agmsgd`.
+Removing the skill does not undo what it did while running. The `agmsgd` background service, the hooks written into your projects, the entries added to `trustedWorkspaces`, the worktrees and branches (`~/.project-team-wt/`), `.project-team/`, its line in `.git/info/exclude` and the agmsg teams remain; see [Permissions and safety](#permissions-and-safety). Note that `agmsg daemon disable` also affects other projects that use `agmsgd`.
 
 ## Requirements
 
@@ -44,7 +36,7 @@ This removes only the skill's files. The `agmsgd` background service, the hooks 
 |---|---|
 | Linux or macOS | |
 | [herdr](https://github.com/herdrdev/herdr) | Agents must run inside a herdr pane (`HERDR_ENV=1`) |
-| [agmsg](https://github.com/fujibee/agmsg) | Installed in `~/.agents/skills/agmsg/` (for example with `npx agmsg`, keeping the default name). agmsg has its own requirements. This skill uses agmsg's `agmsgd` delivery, which needs Node.js 22.13 or later and a systemd user service (Linux) or launchd (macOS). Without them `pt.py` only warns and goes on, and automatic message delivery is not set up |
+| [agmsg](https://github.com/fujibee/agmsg) | Installed in `~/.agents/skills/agmsg/`. This skill uses agmsg's `agmsgd` delivery; if it cannot be turned on, `pt.py` only warns and goes on, and automatic message delivery is not set up |
 | [Claude Code](https://code.claude.com/docs/en/overview) or [Antigravity CLI](https://antigravity.google/product/antigravity-cli) | The CLI the agents run in (`claude` or `agy`) |
 | [Python](https://www.python.org/downloads/) 3.9 or later | Standard library only |
 | [git](https://git-scm.com/downloads) 2.31 or later | `pt.py init` does not check the version |
@@ -103,7 +95,7 @@ Read this before you use the skill. It starts several coding agents that act on 
 
 **What the agents may do**
 
-- Agents are started with the permission settings of your own CLI. The skill adds no flag that skips permission prompts. If you have configured extra launch options for agmsg (`~/.agmsg/config/spawn_options.yaml` or `AGMSG_SPAWN_OPTIONS_FILE`), they apply to these agents too.
+- Agents are started with the permission settings of your own CLI. The skill adds no flag that skips permission prompts. They are started through agmsg, so extra launch options you have configured in agmsg apply to them too.
 - The skill's instructions allow agents, without asking you each time, to commit and push to the group's branches (`pt/<group>/...`), and to open and update pull requests from them.
 - The instructions forbid merging pull requests, pushing directly to the default branch, force pushing and bypassing checks. They require your permission for paid API calls, deleting things the work did not create, changing or sending anything to external services (other than those pushes and pull requests), changing the scope or user-visible behaviour, and answering permission prompts.
 - **These rules are instructions to the agents, not technical enforcement.** Use your CLI's permission settings and your repository's branch protection for anything that must not happen.

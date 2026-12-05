@@ -10,19 +10,11 @@
 
 ## インストール
 
-[skills CLI](https://github.com/vercel-labs/skills) でグローバルにインストールします（[Node.js](https://nodejs.org/en/download) 22.20 以降が必要です）。
+[skills CLI](https://github.com/vercel-labs/skills) でグローバルにインストールします。
 
 ```bash
-npx skills add sakamoto66/project-team-skill -g -a claude-code -a antigravity -y
+npx skills add sakamoto66/project-team-skill -g
 ```
-
-ファイルは `~/.agents/skills/project-team/` に置かれ、`~/.claude/skills/project-team`（Claude Code）と `~/.gemini/config/skills/project-team`（Antigravity）からリンクされます。
-
-スキルは `~/.agents/skills/project-team/` というパスを固定で参照するため、次の点を守ってください。
-
-- 片方の CLI しか使わない場合も、`-a` は2つとも指定する。`-a` が1つだけだと、skills CLI（1.10.1 で確認）はそのエージェント専用のフォルダにコピーします。
-- 同じ理由で `--copy` を付けない。
-- グローバル（`-g`）にインストールする。プロジェクト単位のインストールではパスが合いません。
 
 スクリプトが動くことを確認します。
 
@@ -30,13 +22,13 @@ npx skills add sakamoto66/project-team-skill -g -a claude-code -a antigravity -y
 python3 ~/.agents/skills/project-team/scripts/pt.py --help
 ```
 
-更新するときは、インストールのコマンドをもう一度実行します。削除するときは次のとおりです。
+削除するときは次のとおりです。
 
 ```bash
 npx skills remove project-team -g
 ```
 
-削除されるのはスキルのファイルだけです。`agmsgd` のバックグラウンドサービス、プロジェクトに書き込まれた hook、`trustedWorkspaces` への追記、worktree とブランチ（`~/.project-team-wt/`）、`.project-team/`、`.git/info/exclude` の行、agmsg のチームは残ります。[権限と安全上の注意](#権限と安全上の注意)を参照してください。`agmsg daemon disable` は、`agmsgd` を使うほかのプロジェクトにも影響します。
+スキルを削除しても、実行中に加えた変更は元に戻りません。`agmsgd` のバックグラウンドサービス、プロジェクトに書き込まれた hook、`trustedWorkspaces` への追記、worktree とブランチ（`~/.project-team-wt/`）、`.project-team/`、`.git/info/exclude` の行、agmsg のチームは残ります。[権限と安全上の注意](#権限と安全上の注意)を参照してください。`agmsg daemon disable` は、`agmsgd` を使うほかのプロジェクトにも影響します。
 
 ## 必要なもの
 
@@ -44,7 +36,7 @@ npx skills remove project-team -g
 |---|---|
 | Linux または macOS | |
 | [herdr](https://github.com/herdrdev/herdr) | エージェントは herdr の pane の中で動かします（`HERDR_ENV=1`） |
-| [agmsg](https://github.com/fujibee/agmsg) | `~/.agents/skills/agmsg/` にインストールします（例: `npx agmsg`。名前は既定のまま）。agmsg 自体の要件もあります。このスキルは agmsg の `agmsgd` 配信を使います。Node.js 22.13 以降と、systemd のユーザーサービス（Linux）または launchd（macOS）が必要です。ない場合、`pt.py` は警告を出すだけで続行し、メッセージの自動配信は設定されません |
+| [agmsg](https://github.com/fujibee/agmsg) | `~/.agents/skills/agmsg/` にインストールします。このスキルは agmsg の `agmsgd` 配信を使います。有効にできない場合、`pt.py` は警告を出すだけで続行し、メッセージの自動配信は設定されません |
 | [Claude Code](https://code.claude.com/docs/en/overview) または [Antigravity CLI](https://antigravity.google/product/antigravity-cli) | エージェントを動かす CLI（`claude` または `agy`） |
 | [Python](https://www.python.org/downloads/) 3.9 以降 | 標準ライブラリのみ使用 |
 | [git](https://git-scm.com/downloads) 2.31 以降 | `pt.py init` はバージョンを確認しません |
@@ -103,7 +95,7 @@ python3 ~/.agents/skills/project-team/scripts/pt.py ui [--port N]
 
 **エージェントができること**
 
-- エージェントは、あなたの CLI の権限設定のまま起動します。このスキルは権限の確認を省略するフラグを追加しません。agmsg の追加起動オプション（`~/.agmsg/config/spawn_options.yaml` または `AGMSG_SPAWN_OPTIONS_FILE`）を設定している場合は、これらのエージェントにも適用されます。
+- エージェントは、あなたの CLI の権限設定のまま起動します。このスキルは権限の確認を省略するフラグを追加しません。起動には agmsg を使うため、agmsg に追加の起動オプションを設定している場合は、これらのエージェントにも適用されます。
 - スキルの指示では、グループのブランチ（`pt/<group>/...`）への commit と push、そのブランチからの pull request の作成と更新を、毎回の確認なしで行えます。
 - スキルの指示は、pull request のマージ、既定ブランチへの直接 push、force push、チェックの回避を禁止しています。有料 API の呼び出し、その作業で作っていないものの削除、外部サービスの変更や外部への送信（上の push と pull request を除く）、範囲やユーザーに見える動作の変更、権限の確認画面への回答には、あなたの許可が必要としています。
 - **これらはエージェントへの指示であり、技術的な強制ではありません。** 起きてはならないことは、CLI の権限設定やリポジトリのブランチ保護で防いでください。
