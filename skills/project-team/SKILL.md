@@ -34,6 +34,10 @@ Write messages, reports, spec documents and replies to the user in the user's la
 - The agmsg team name is per project (`pt init` prints it, and the startup request passes it as `team=`).
 - A logical role belongs to one project team; `pt` serializes claims so the first valid owner remains and later duplicate starts are refused.
 
+### Project root and pane working directory
+
+The first `pt init`, run from the project/team root, establishes that root and the agmsg team identity. The project/team root is separate from each pane's current working directory: later panes may work in another directory without changing the existing team or requiring another PM pane. Keep team records in `<team-root>/.project-team/`, not under a pane's working directory. For example, with team/root `browser-use` and a pane working in `project-team`, records belong in `browser-use/.project-team/`, not `project-team/.project-team/`.
+
 ## Communication
 
 ```

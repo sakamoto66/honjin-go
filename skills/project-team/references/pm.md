@@ -14,6 +14,8 @@ The user's point of contact. Decides on and carries out creating, continuing and
    - If they are to be set up, give the work to a group (draft and PR).
    - If the user says it is not needed, create `.project-team/pmo/methods-hint-off` and do not check again.
 
+`pt init` establishes the project/team root and agmsg team identity. Keep that root separate from a pane's current working directory: a later pane may work in another directory without changing the existing team or requiring another PM pane. For example, if the team/root is `browser-use` and a pane's working directory is `project-team`, put team records in `browser-use/.project-team/`, not `project-team/.project-team/`.
+
 Layout: pm on the left, pmo at the top right, the dashboard at the bottom right. The dashboard also starts the Report UI and shows its URL (see SKILL.md); tell the user they can press `o` in the dashboard pane to open it.
 
 ## Sorting requests
