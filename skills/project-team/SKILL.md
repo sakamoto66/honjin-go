@@ -1,6 +1,6 @@
 ---
 name: project-team
-description: Run requests with a pm, a pmo and multiple groups (a leader and workers) using herdr panes and agmsg. Works in any project, with Claude Code and Antigravity (agy). Use when asked to work with project-team, to act as pm, to create a group, or to act as pmo, leader or worker.
+description: Run requests with a pm, a pmo and multiple groups (a leader and workers) using herdr panes and agmsg. Works in any project, with Claude Code, Antigravity (agy) and OpenCode. Use when asked to work with project-team, to act as pm, to create a group, or to act as pmo, leader or worker.
 argument-hint: "pm | pmo | <group>-leader | <group>-wk-<role>"
 ---
 

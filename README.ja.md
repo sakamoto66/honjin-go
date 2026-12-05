@@ -4,7 +4,7 @@
 
 ## 概要
 
-`project-team` は、依頼をコーディングエージェントのチームで進めるためのエージェントスキルです。チームは `pm`、`pmo`、複数のグループ（それぞれ leader と worker）で構成します。エージェントは [herdr](https://github.com/herdrdev/herdr) の pane に配置し、[agmsg](https://github.com/fujibee/agmsg) でやり取りします。Claude Code と Antigravity（`agy`）に対応し、どのプロジェクトでも使えます。
+`project-team` は、依頼をコーディングエージェントのチームで進めるためのエージェントスキルです。チームは `pm`、`pmo`、複数のグループ（それぞれ leader と worker）で構成します。エージェントは [herdr](https://github.com/herdrdev/herdr) の pane に配置し、[agmsg](https://github.com/fujibee/agmsg) でやり取りします。Claude Code、Antigravity（`agy`）、OpenCode に対応し、どのプロジェクトでも使えます。
 
 あなたが話す相手は `pm` です。`pm` はミッションごとに、確認方法のある目標を持つグループを作ります。git リポジトリでは、グループは専用の worktree で作業します。グループの leader が仕様を書き、worker を起動し、レビューと目標の確認をして、コードを変えた場合は pull request を作ります。マージするのはあなたです。
 
@@ -39,7 +39,7 @@ npx skills remove project-team -g
 | Linux または macOS | |
 | [herdr](https://github.com/herdrdev/herdr) | エージェントは herdr の pane の中で動かします（`HERDR_ENV=1`） |
 | [agmsg](https://github.com/fujibee/agmsg) | `~/.agents/skills/agmsg/` にインストールします。このスキルは agmsg の `agmsgd` 配信を使います。有効にできない場合、`pt.py` は警告を出すだけで続行し、メッセージの自動配信は設定されません |
-| [Claude Code](https://code.claude.com/docs/en/overview) または [Antigravity CLI](https://antigravity.google/product/antigravity-cli) | エージェントを動かす CLI（`claude` または `agy`） |
+| [Claude Code](https://code.claude.com/docs/en/overview)、[Antigravity CLI](https://antigravity.google/product/antigravity-cli) または [OpenCode](https://opencode.ai/) | エージェントを動かす CLI（`claude`、`agy` または `opencode`） |
 | [Python](https://www.python.org/downloads/) 3.9 以降 | 標準ライブラリのみ使用 |
 | [git](https://git-scm.com/downloads) 2.31 以降 | `pt.py init` はバージョンを確認しません |
 | [GitHub CLI `gh`](https://cli.github.com/)（任意） | pull request と GitHub issue |
@@ -51,12 +51,14 @@ Linux（WSL2）上の herdr 0.9.5 と agmsg 1.9.5 で使ってきました。mac
 
 ## 使い方
 
-1. プロジェクトで herdr の pane を開き、`claude` または `agy` を起動します。
+1. プロジェクトで herdr の pane を開き、`claude`、`agy` または `opencode` を起動します。
 2. pm として動くように頼みます。例: `project-team で pm として動いて`（Claude Code では `/project-team pm` も使えます）。
 3. `pm` が `pt.py init` を実行し、プロジェクトの agmsg チームに参加して、`pmo` とダッシュボードを配置します。
 4. やりたいことを `pm` に伝えます。何かを変える作業や長くかかる作業では、`pm` がグループを作り、グループには専用の herdr space が用意されます。
 5. 仕様の質問が待っていると `pm` が知らせたら、leader の pane で答えます。権限の確認画面には、表示された pane で自分で答えます。
 6. 結果と pull request を確認し、自分でマージします。
+
+エージェントは、起動元と同じ CLI で起動します。`init`、`pmo`、`group-create`、`worker` の `--type claude-code|antigravity|opencode` で別の CLI を選べます。`PT_AGENT_TYPE` は自動判定を上書きします。`--type` はどちらよりも優先されます。
 
 返信、報告、仕様書はあなたの言語で書かれます。
 
@@ -105,7 +107,7 @@ python3 "<skill-folder>/scripts/pt.py" ui [--port N]
 **スクリプトが端末に加える変更**
 
 - `pt.py` は、プロジェクトのディレクトリとエージェントを起動するディレクトリで agmsg の `agmsgd` 配信を有効にします（すでに有効な場合と、別の方法が選ばれている場合を除く）。このとき agmsg は、ログイン時に起動するバックグラウンドサービスを登録します（`~/.agents/skills/agmsg/scripts/agmsg daemon disable` で停止と削除ができます。`agmsgd` を使うすべてのプロジェクトが対象です）。
-- このとき agmsg は、プロジェクトとグループの worktree に hook を書き込みます（Claude Code は `.claude/settings.local.json`、Antigravity は `.agent/rules/agmsg.md`）。スキルはこれらを git の除外に追加しないので、commit の前に確認してください。
+- このとき agmsg は、プロジェクトとグループの worktree に hook を書き込みます（Claude Code は `.claude/settings.local.json`、Antigravity は `.agent/rules/agmsg.md`、OpenCode は `.opencode/rules/agmsg.md`）。スキルはこれらを git の除外に追加しないので、commit の前に確認してください。
 - Antigravity のエージェントでは、プロジェクトが Antigravity CLI の設定の `trustedWorkspaces` にすでに含まれる場合、`pt.py` はグループの worktree もそのリストに追加します。
 - `pt.py` は、git の worktree とブランチを作り、`.git/info/exclude` を編集し、herdr の pane と space を作成、改名、終了します。
 - `pt.py issue github` は、`--yes` がなければプレビューだけです。`--yes` を付けると GitHub issue を作成します。

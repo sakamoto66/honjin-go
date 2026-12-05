@@ -29,13 +29,13 @@ WT_HOME = Path(os.environ.get("PT_WT_HOME") or HOME / ".project-team-wt")
 SCRIPT = Path(__file__).resolve()
 SKILL_DIR = SCRIPT.parent.parent
 
-TYPES = ("claude-code", "antigravity")
+TYPES = ("claude-code", "antigravity", "opencode")
 GROUP_STATES = ("planning", "working", "review", "waiting_user", "done", "aborted", "closed")
 FINISHED = ("done", "aborted", "closed")
 ROW_WIDTH = 3
 STALL_SECONDS = 600
 # Files agmsg itself writes into a project; they do not count as unsaved work.
-AGMSG_FILES = (".claude/settings.local.json", ".agent/")
+AGMSG_FILES = (".claude/settings.local.json", ".agent/", ".opencode/rules/agmsg.md")
 
 
 class Fail(Exception):
@@ -195,10 +195,19 @@ def layout(pane_id):
 def caller_type():
     if os.environ.get("PT_AGENT_TYPE"):
         return os.environ["PT_AGENT_TYPE"]
-    if os.environ.get("ANTIGRAVITY_SOURCE_METADATA"):
-        return "antigravity"
-    if os.environ.get("CLAUDECODE") or os.environ.get("CLAUDE_CODE_SESSION_ID"):
-        return "claude-code"
+    marked = [
+        agent_type
+        for agent_type, names in (
+            ("antigravity", ("ANTIGRAVITY_SOURCE_METADATA",)),
+            ("claude-code", ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID")),
+            ("opencode", ("OPENCODE",)),
+        )
+        if any(os.environ.get(n) for n in names)
+    ]
+    if len(marked) == 1:
+        return marked[0]
+    # No marker, or several: a CLI started from another CLI inherits its variables,
+    # so the nearest parent process decides.
     pid = os.getpid()
     for _ in range(10):
         out = run(["ps", "-o", "ppid=,comm=", "-p", pid], check=False).stdout.split(None, 1)
@@ -209,10 +218,12 @@ def caller_type():
             return "antigravity"
         if comm.startswith("claude"):
             return "claude-code"
+        if comm.startswith("opencode"):
+            return "opencode"
         pid = int(out[0])
         if pid <= 1:
             break
-    return "claude-code"
+    return marked[0] if marked else "claude-code"
 
 
 def trust_antigravity(root, project):

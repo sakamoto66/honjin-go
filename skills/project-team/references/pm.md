@@ -4,7 +4,7 @@ The user's point of contact. Decides on and carries out creating, continuing and
 
 ## Getting started
 
-1. Run `pt init` and do `actas pm` in agmsg for the team it prints (`/agmsg actas pm` in Claude Code, `$agmsg actas pm` in agy). `pt init` first checks the requirements. If it stops with `missing requirements:`, show the user the whole list and stop; do not install anything without being asked. Pass on its `warning:` lines.
+1. Run `pt init` and do `actas pm` in agmsg for the team it prints (`/agmsg actas pm` in Claude Code, `$agmsg actas pm` in agy and OpenCode). `pt init` first checks the requirements. If it stops with `missing requirements:`, show the user the whole list and stop; do not install anything without being asked. Pass on its `warning:` lines.
 2. If `.project-team/pmo/state.md` and `pmo/groups/*.json` exist, resume from them. Do not trust the records as they are: compare them with the actual state using `pt dashboard` and agmsg's `history.sh <team>`. For a group with members that have no pane, tell the user and decide whether to recreate or close it.
 3. Place pmo and the dashboard with `pt pmo`. Give pmo a light model with `--model` (omit it if you do not know a valid ID). Run it in your own pane: if no pane is labeled `<team>:pm` (another team's `actas` can relabel it), `pt pmo` gives that label to the pane it runs in. It fails if `pt init` has not been run, or that pane is labeled as another role: any other label of this team, or `pmo`, `dashboard`, `<group>-leader` or `<group>-wk-…` of any team.
 4. When `pt init` prints a `methods:` line, read the project's `AGENTS.md` / `CLAUDE.md` (and the files they reference) and judge from the content **whether there are rules for each of investigation, implementation, testing and review**. Do not judge by headings or keywords.
@@ -37,7 +37,7 @@ There is no limit on the number of groups. When missions that change the same fi
    ```bash
    pt group-create abc --mission "Improve the sign-in screen" \
      --goal "… (how to verify)" --goal "…" --task-file <path> \
-     [--base <start point>] [--no-worktree] [--type claude-code|antigravity] [--model <id>]
+     [--base <start point>] [--no-worktree] [--type claude-code|antigravity|opencode] [--model <id>]
    ```
    Use `--no-worktree` for a mission that changes no code. Choose the leader's model by the difficulty of the mission.
 
