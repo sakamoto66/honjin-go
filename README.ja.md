@@ -102,7 +102,7 @@ python3 ~/.agents/skills/project-team/scripts/pt.py ui [--port N]
 
 **スクリプトが端末に加える変更**
 
-- `pt.py` は、プロジェクトのディレクトリとエージェントを起動するディレクトリで agmsg の `agmsgd` 配信を有効にします（すでに有効な場合と、別の方法が選ばれている場合を除く）。このとき agmsg は、ログイン時に起動するバックグラウンドサービスを登録します（`~/.agents/skills/agmsg/scripts/agmsg daemon disable` で停止と削除ができます。`agmsgd` を使うすべてのプロジェクトが対象です）。
+- `pt.py` は、プロジェクトのディレクトリとエージェントを起動するディレクトリで agmsg の `agmsgd` 配信を有効にします（すでに有効な場合と、別の方法が選ばれている場合を除く）。このとき agmsg は、ログイン時に起動するバックグラウンドサービスを登録します（`~/.agents/skills/agmsg/scripts/agmsg daemon disable` で停止と削除ができます。`agmsgd` を使うすべてのプロジェクトが対象です）。agmsgd は OpenCode への通知配信に対応していません。OpenCode のメンバーに agmsg を送信した後、そのメンバーの pane に短い Herdr 通知を送り、メッセージ本文は agmsg に残してください。
 - このとき agmsg は、プロジェクトとグループの worktree に hook を書き込みます（Claude Code は `.claude/settings.local.json`、Antigravity は `.agent/rules/agmsg.md`）。スキルはこれらを git の除外に追加しないので、commit の前に確認してください。
 - Antigravity のエージェントでは、プロジェクトが Antigravity CLI の設定の `trustedWorkspaces` にすでに含まれる場合、`pt.py` はグループの worktree もそのリストに追加します。
 - `pt.py` は、git の worktree とブランチを作り、`.git/info/exclude` を編集し、herdr の pane と space を作成、改名、終了します。

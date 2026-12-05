@@ -42,7 +42,7 @@ worker ⇔ worker of the same group
 user ⇔ leader (spec questions only, directly in the leader's pane)
 ```
 
-- Communicate only with agmsg's `send.sh`. Do not use `SendMessage`, `send_message` or `swarm`.
+- Use agmsg's `send.sh` for team messages and as the canonical record. agmsgd does not deliver notifications to OpenCode, so after a successful send to an OpenCode member, match that member to their Herdr pane (check the team/role label and OpenCode agent in `herdr pane list`), then send only a short wake-up to its pane ID, for example `herdr agent prompt <pane-id> "Please check your agmsg inbox."` Keep requests, details and decisions in agmsg; do not use Herdr for message contents. Do not use `SendMessage`, `send_message` or `swarm`.
 - Pass the body through standard input or a file, not as an argument.
   ```bash
   ~/.agents/skills/agmsg/scripts/send.sh <team> <you> <to> --body - <<'EOF'
