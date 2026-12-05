@@ -19,8 +19,10 @@ npx skills add sakamoto66/project-team-skill -g
 Check that the script runs:
 
 ```bash
-python3 ~/.agents/skills/project-team/scripts/pt.py --help
+python3 "<skill-folder>/scripts/pt.py" --help
 ```
+
+`<skill-folder>` is the installed `project-team` folder, the one that holds `SKILL.md`.
 
 To remove:
 
@@ -63,7 +65,7 @@ Records are kept in `.project-team/` of the main checkout; in a git repository t
 To see all commands:
 
 ```bash
-python3 ~/.agents/skills/project-team/scripts/pt.py -h
+python3 "<skill-folder>/scripts/pt.py" -h
 ```
 
 ## Roles
@@ -82,7 +84,7 @@ The procedures are in [`SKILL.md`](skills/project-team/SKILL.md) and [`reference
 A read-only web server for reading the reports and other documents in a browser. The dashboard placed by `pm` also starts it and shows its URL; press `o` in the dashboard pane to open it. Without the dashboard, run this in the project (herdr is not needed; Ctrl+C stops it):
 
 ```bash
-python3 ~/.agents/skills/project-team/scripts/pt.py ui [--port N]
+python3 "<skill-folder>/scripts/pt.py" ui [--port N]
 ```
 
 - It listens on `127.0.0.1` only. The port is fixed per project (8700-9699; a following one if it is in use).
