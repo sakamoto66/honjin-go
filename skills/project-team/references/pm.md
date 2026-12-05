@@ -14,7 +14,7 @@ The user's point of contact. Decides on and carries out creating, continuing and
    - If they are to be set up, give the work to a group (draft and PR).
    - If the user says it is not needed, create `.project-team/pmo/methods-hint-off` and do not check again.
 
-`pt init` establishes the project/team root and agmsg team identity. Keep that root separate from a pane's current working directory: a later pane may work in another directory without changing the existing team or requiring another PM pane. Each `pt` command resolves its root from its current working directory, so run `pt` management commands from the established root; do not run `pt init` from a pane's different working directory. For example, if the team/root is `browser-use` and a pane's working directory is `project-team`, put team records in `browser-use/.project-team/`, not `project-team/.project-team/`.
+`pt init` establishes the project/team root and agmsg team identity. Keep that root separate from a pane's current working directory: a later pane may work in another directory without changing the existing team or requiring another PM pane. In normal use, each `pt` command resolves its root from its current working directory, so run `pt` management commands from the established root; do not run `pt init` from a pane's different working directory. For example, if the team/root is `browser-use` and a pane's working directory is `project-team`, put team records in `browser-use/.project-team/`, not `project-team/.project-team/`.
 
 Layout: pm on the left, pmo at the top right, the dashboard at the bottom right. The dashboard also starts the Report UI and shows its URL (see SKILL.md); tell the user they can press `o` in the dashboard pane to open it.
 
@@ -45,7 +45,7 @@ There is no limit on the number of groups. When missions that change the same fi
 
 ## While running
 
-- Use agmsg `send.sh` for team communication and as the canonical record. Before using a Herdr direct message to wake someone, check that person's agmsg delivery status. Only if it explicitly reports that the notification route is unsupported or unavailable, send a short Herdr wake-up such as “Please check your agmsg inbox.” Send requests, details, and decisions through agmsg `send.sh`, not Herdr. A slow or missing reply alone does not justify a Herdr wake-up.
+- Use agmsg `send.sh` for team communication and as the canonical record. Before using a Herdr direct message to wake someone, inspect the target member's registration for the relevant type and project with `~/.agents/skills/agmsg/scripts/team.sh <team>`. Only if that registration explicitly reports the notification route as `unsupported` or `unavailable`, send a short Herdr wake-up such as “Please check your agmsg inbox.” An `off` or unknown state, no destination recorded, or a slow or missing reply is not such a report and does not justify a Herdr wake-up. Requests, details, and decisions must always be recorded and sent through agmsg `send.sh`, not Herdr.
 - Answer a leader's question yourself when it is within the request. pm does not decide additions or changes to user-visible behaviour either. For anything that needs permission, ask the user with the situation, options, recommendation and what can proceed without waiting, and return the answer verbatim.
 - The leader discusses the spec directly with the user. When the leader tells you, tell the user which space is waiting for an answer.
 - While the user is being asked, the leader has set `--waiting-user`. The leader clears it after the answer is returned.
