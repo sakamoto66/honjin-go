@@ -34,6 +34,10 @@ Write messages, reports, spec documents and replies to the user in the user's la
 - The agmsg team name is per project (`pt init` prints it, and the startup request passes it as `team=`).
 - A logical role belongs to one project team; `pt` serializes claims so the first valid owner remains and later duplicate starts are refused.
 
+### Project root and pane working directory
+
+Run the first `pt init` from the project/team root; it establishes that root and the agmsg team identity. The project/team root is separate from each pane's current working directory: later panes may work in another directory without changing the existing team or requiring another PM pane. In normal use, each `pt` command resolves the root from its current working directory. Run `pt` management commands from the established root, and do not run `pt init` from a pane's different working directory. Keep team records in `<team-root>/.project-team/`, not under a pane's working directory. For example, with team/root `browser-use` and a pane working in `project-team`, records belong in `browser-use/.project-team/`, not `project-team/.project-team/`.
+
 ## Communication
 
 ```
@@ -44,7 +48,7 @@ worker ⇔ worker of the same group
 user ⇔ leader (spec questions only, directly in the leader's pane)
 ```
 
-- Communicate only with agmsg's `send.sh`. Do not use `SendMessage`, `send_message` or `swarm`.
+- Use agmsg's `send.sh` for team messages and as the canonical record. Before using a Herdr direct message to wake someone, check the target member's registration for the relevant type and project with `~/.agents/skills/agmsg/scripts/team.sh <team>`. Only when that registration explicitly reports the notification route as `unsupported` or `unavailable`, send a brief Herdr wake-up such as “Please check your agmsg inbox.” An `off` or unknown state, no destination recorded, or a slow or missing reply is not such a report and does not justify a Herdr wake-up. Send all requests, details, and decisions through agmsg `send.sh`, not Herdr. Do not use `SendMessage`, `send_message` or `swarm`.
 - Pass the body through standard input or a file, not as an argument.
   ```bash
   ~/.agents/skills/agmsg/scripts/send.sh <team> <you> <to> --body - <<'EOF'
