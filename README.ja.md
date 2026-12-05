@@ -19,8 +19,10 @@ npx skills add sakamoto66/project-team-skill -g
 スクリプトが動くことを確認します。
 
 ```bash
-python3 ~/.agents/skills/project-team/scripts/pt.py --help
+python3 "<skill-folder>/scripts/pt.py" --help
 ```
+
+`<skill-folder>` は、インストールされた `project-team` フォルダー（`SKILL.md` があるフォルダー）です。
 
 削除するときは次のとおりです。
 
@@ -63,7 +65,7 @@ Linux（WSL2）上の herdr 0.9.5 と agmsg 1.9.5 で使ってきました。mac
 すべてのコマンドは次で確認できます。
 
 ```bash
-python3 ~/.agents/skills/project-team/scripts/pt.py -h
+python3 "<skill-folder>/scripts/pt.py" -h
 ```
 
 ## 役割
@@ -82,7 +84,7 @@ python3 ~/.agents/skills/project-team/scripts/pt.py -h
 報告などの文書をブラウザで読むための、読み取り専用の Web サーバーです。`pm` が配置するダッシュボードが一緒に起動して URL を表示します。ダッシュボードの pane で `o` を押すと開きます。ダッシュボードを使わない場合は、プロジェクトで次を実行します（herdr は不要。Ctrl+C で停止）。
 
 ```bash
-python3 ~/.agents/skills/project-team/scripts/pt.py ui [--port N]
+python3 "<skill-folder>/scripts/pt.py" ui [--port N]
 ```
 
 - `127.0.0.1` だけで待ち受けます。ポートはプロジェクトごとに固定です（8700-9699。使用中なら後続のポート）。

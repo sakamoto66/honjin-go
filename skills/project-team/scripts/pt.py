@@ -271,11 +271,15 @@ def spawn(root, name, agent_type, project, anchor, split, model, prompt):
 
 
 def boot_prompt(root, name, role, task):
+    # Quoted only when a path needs it (spaces, for example).
+    skill, procedure, script = (
+        shlex.quote(str(p)) for p in (SKILL_DIR / "SKILL.md", SKILL_DIR / "references" / f"{role}.md", SCRIPT)
+    )
     return (
-        f"Read {SKILL_DIR}/SKILL.md and {SKILL_DIR}/references/{role}.md, "
+        f"Read {skill} and {procedure}, "
         f"then act as {name} of project-team.\n"
         "Write messages and reports in the user's language.\n"
-        f"team={team_name(root)} root={root} pt={SCRIPT}\n"
+        f"team={team_name(root)} root={root} pt={script}\n"
         f"{task}"
     )
 
@@ -327,7 +331,7 @@ def cmd_init(args):
         f"{t}:{n}" for t, n in (l.split("\t") for l in listed.splitlines() if "\t" in l)
         if t != team and n in ("pm", "pmo")
     )
-    print(f"team={team}\nroot={root}\ntype={agent_type}\npt={SCRIPT}")
+    print(f"team={team}\nroot={root}\ntype={agent_type}\npt={shlex.quote(str(SCRIPT))}")
     print(f"next: run agmsg `actas pm` (team {team}) in this session")
     for hint in methods_hints(root):
         print(f"methods: {hint} (see references/pm.md)")
@@ -338,13 +342,30 @@ def cmd_init(args):
         )
 
 
+def pm_pane(root, team):
+    """The pane labeled <team>:pm. Another team's actas can relabel it; then it is the caller's pane."""
+    label = f"{team}:pm"
+    pm = labeled(label)
+    if pm:
+        return pm
+    if not groups_dir(root).is_dir():
+        raise Fail("there is no pm pane. Run `pt.py init` first")
+    pane = herdr("pane", "get", os.environ["HERDR_PANE_ID"])["pane"]
+    old = pane.get("label") or ""
+    # Whatever the team: another team's actas turns pm's label into <team>:pm, never into another role.
+    _, colon, role = old.rpartition(":")
+    if old.startswith(f"{team}:") or (colon and re.fullmatch(r"pmo|dashboard|[a-z]{3}-(leader|wk-.+)", role)):
+        raise Fail(f"there is no pm pane, and this pane belongs to another role ({old}). Run `pt.py pmo` in pm's pane")
+    herdr("pane", "rename", pane["pane_id"], label)
+    print(f"labeled this pane {label}" + (f" (it was {old})" if old else ""))
+    return pane
+
+
 def cmd_pmo(args):
     require_herdr()
     root = project_root()
     team = team_name(root)
-    pm = labeled(f"{team}:pm")
-    if not pm:
-        raise Fail("there is no pm pane. Run `pt.py init` first")
+    pm = pm_pane(root, team)
     pmo = labeled(f"{team}:pmo")
     if not pmo:
         spawn(

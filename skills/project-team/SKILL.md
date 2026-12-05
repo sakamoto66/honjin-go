@@ -29,7 +29,7 @@ Write messages, reports, spec documents and replies to the user in the user's la
 
 - You run inside a herdr pane (`HERDR_ENV=1`). Otherwise tell the user and stop.
 - agmsg is installed (`~/.agents/skills/agmsg/`).
-- Operate with `python3 ~/.agents/skills/project-team/scripts/pt.py <command>` (called `pt` below). Do not call herdr or `spawn.sh` directly to start or place agents.
+- Operate with `python3 <skill-folder>/scripts/pt.py <command>` (called `pt` below). `<skill-folder>` is the folder that holds this SKILL.md: write out the absolute path you read this file from, in quotes if it contains spaces. A member started by `pt` gets the script's path as `pt=` in its startup request; use that. Do not call herdr or `spawn.sh` directly to start or place agents.
 - The agmsg team name is per project (`pt init` prints it, and the startup request passes it as `team=`).
 
 ## Communication
