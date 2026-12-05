@@ -16,6 +16,7 @@ argument-hint: "pm | pmo | <group>-leader | <group>-wk-<role>"
 | `<g>-wk-<role>` | 0 or more | The assigned work. Same role twice: `-1`, `-2` | `references/worker.md` |
 
 `<g>` is the group name (three lowercase letters, not `pmo`, never reused). One group has one mission and uses one herdr space.
+Herdr pane labels use agmsg-compatible names: `<team>:<role>` for project roles and `<team>:<group>-<role>` for group roles (for example, `<team>:abc-leader`, `<team>:abc-wk-impl`). `pt` resolves exact labels, verifies their project root, and refuses duplicate claims rather than choosing an arbitrary pane.
 
 Take your role from the argument or from your agmsg name. With neither, a session asked directly by the user is `pm`. **You only need to read this file and the procedure for your own role.** When `pt` cannot start a type, also read `references/add-cli.md`.
 
@@ -31,6 +32,7 @@ Write messages, reports, spec documents and replies to the user in the user's la
 - agmsg is installed (`~/.agents/skills/agmsg/`).
 - Operate with `python3 <skill-folder>/scripts/pt.py <command>` (called `pt` below). `<skill-folder>` is the folder that holds this SKILL.md: write out the absolute path you read this file from, in quotes if it contains spaces. A member started by `pt` gets the script's path as `pt=` in its startup request; use that. Do not call herdr or `spawn.sh` directly to start or place agents.
 - The agmsg team name is per project (`pt init` prints it, and the startup request passes it as `team=`).
+- A logical role belongs to one project team; `pt` serializes claims so the first valid owner remains and later duplicate starts are refused.
 
 ## Communication
 
