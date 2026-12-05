@@ -352,8 +352,10 @@ def pm_pane(root, team):
         raise Fail("there is no pm pane. Run `pt.py init` first")
     pane = herdr("pane", "get", os.environ["HERDR_PANE_ID"])["pane"]
     old = pane.get("label") or ""
-    if old.startswith(f"{team}:"):
-        raise Fail(f"there is no pm pane, and this pane is {old}. Run `pt.py pmo` in pm's pane")
+    # Whatever the team: another team's actas turns pm's label into <team>:pm, never into another role.
+    _, colon, role = old.rpartition(":")
+    if old.startswith(f"{team}:") or (colon and re.fullmatch(r"pmo|dashboard|[a-z]{3}-(leader|wk-.+)", role)):
+        raise Fail(f"there is no pm pane, and this pane belongs to another role ({old}). Run `pt.py pmo` in pm's pane")
     herdr("pane", "rename", pane["pane_id"], label)
     print(f"labeled this pane {label}" + (f" (it was {old})" if old else ""))
     return pane
