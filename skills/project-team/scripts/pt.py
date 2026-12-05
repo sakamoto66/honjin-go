@@ -342,13 +342,28 @@ def cmd_init(args):
         )
 
 
+def pm_pane(root, team):
+    """The pane labeled <team>:pm. Another team's actas can relabel it; then it is the caller's pane."""
+    label = f"{team}:pm"
+    pm = labeled(label)
+    if pm:
+        return pm
+    if not groups_dir(root).is_dir():
+        raise Fail("there is no pm pane. Run `pt.py init` first")
+    pane = herdr("pane", "get", os.environ["HERDR_PANE_ID"])["pane"]
+    old = pane.get("label") or ""
+    if old.startswith(f"{team}:"):
+        raise Fail(f"there is no pm pane, and this pane is {old}. Run `pt.py pmo` in pm's pane")
+    herdr("pane", "rename", pane["pane_id"], label)
+    print(f"labeled this pane {label}" + (f" (it was {old})" if old else ""))
+    return pane
+
+
 def cmd_pmo(args):
     require_herdr()
     root = project_root()
     team = team_name(root)
-    pm = labeled(f"{team}:pm")
-    if not pm:
-        raise Fail("there is no pm pane. Run `pt.py init` first")
+    pm = pm_pane(root, team)
     pmo = labeled(f"{team}:pmo")
     if not pmo:
         spawn(
