@@ -1,6 +1,6 @@
 ---
 name: project-team
-description: Run requests with a pm, a pmo and multiple groups (a leader and workers) using herdr panes and agmsg. Works in any project, with Claude Code and Antigravity (agy). Use when asked to work with project-team, to act as pm, to create a group, or to act as pmo, leader or worker.
+description: Run requests with a pm, a pmo and multiple groups (a leader and workers) using herdr panes and agmsg. Works in any project, with Claude Code, Antigravity (agy) and OpenCode. Use when asked to work with project-team, to act as pm, to create a group, or to act as pmo, leader or worker.
 argument-hint: "pm | pmo | <group>-leader | <group>-wk-<role>"
 ---
 
@@ -16,8 +16,9 @@ argument-hint: "pm | pmo | <group>-leader | <group>-wk-<role>"
 | `<g>-wk-<role>` | 0 or more | The assigned work. Same role twice: `-1`, `-2` | `references/worker.md` |
 
 `<g>` is the group name (three lowercase letters, not `pmo`, never reused). One group has one mission and uses one herdr space.
+Herdr pane labels use agmsg-compatible names: `<team>:<role>` for project roles and `<team>:<group>-<role>` for group roles (for example, `<team>:abc-leader`, `<team>:abc-wk-impl`). `pt` resolves exact labels, verifies their project root, and refuses duplicate claims rather than choosing an arbitrary pane.
 
-Take your role from the argument or from your agmsg name. With neither, a session asked directly by the user is `pm`. **You only need to read this file and the procedure for your own role.**
+Take your role from the argument or from your agmsg name. With neither, a session asked directly by the user is `pm`. **You only need to read this file and the procedure for your own role.** When `pt` cannot start a type, also read `references/add-cli.md`.
 
 ## Language
 
@@ -29,8 +30,13 @@ Write messages, reports, spec documents and replies to the user in the user's la
 
 - You run inside a herdr pane (`HERDR_ENV=1`). Otherwise tell the user and stop.
 - agmsg is installed (`~/.agents/skills/agmsg/`).
-- Operate with `python3 ~/.agents/skills/project-team/scripts/pt.py <command>` (called `pt` below). Do not call herdr or `spawn.sh` directly to start or place agents.
+- Operate with `python3 <skill-folder>/scripts/pt.py <command>` (called `pt` below). `<skill-folder>` is the folder that holds this SKILL.md: write out the absolute path you read this file from, in quotes if it contains spaces. A member started by `pt` gets the script's path as `pt=` in its startup request; use that. Do not call herdr or `spawn.sh` directly to start or place agents.
 - The agmsg team name is per project (`pt init` prints it, and the startup request passes it as `team=`).
+- A logical role belongs to one project team; `pt` serializes claims so the first valid owner remains and later duplicate starts are refused.
+
+### Project root and pane working directory
+
+Run the first `pt init` from the project/team root; it establishes that root and the agmsg team identity. The project/team root is separate from each pane's current working directory: later panes may work in another directory without changing the existing team or requiring another PM pane. In normal use, each `pt` command resolves the root from its current working directory. Run `pt` management commands from the established root, and do not run `pt init` from a pane's different working directory. Keep team records in `<team-root>/.project-team/`, not under a pane's working directory. For example, with team/root `browser-use` and a pane working in `project-team`, records belong in `browser-use/.project-team/`, not `project-team/.project-team/`.
 
 ## Communication
 
@@ -42,7 +48,7 @@ worker ⇔ worker of the same group
 user ⇔ leader (spec questions only, directly in the leader's pane)
 ```
 
-- Use agmsg's `send.sh` for team messages and as the canonical record. agmsgd does not deliver notifications to OpenCode, so after a successful send to an OpenCode member, match that member to their Herdr pane (check the team/role label and OpenCode agent in `herdr pane list`), then send only a short wake-up to its pane ID, for example `herdr agent prompt <pane-id> "Please check your agmsg inbox."` Keep requests, details and decisions in agmsg; do not use Herdr for message contents. Do not use `SendMessage`, `send_message` or `swarm`.
+- Use agmsg's `send.sh` for team messages and as the canonical record. For an OpenCode recipient, agmsgd does not deliver notifications: after a successful send, match the recipient's team/role label and OpenCode agent in `herdr pane list`, then send only a short wake-up to that pane ID, for example `herdr agent prompt <pane-id> "Please check your agmsg inbox."` Do not guess if there is no unique matching pane. For other types, before using a Herdr direct message to wake someone, check the target member's registration for the relevant type and project with `~/.agents/skills/agmsg/scripts/team.sh <team>`. Only when that registration explicitly reports the notification route as `unsupported` or `unavailable`, send a brief Herdr wake-up. An `off` or unknown state, no destination recorded, or a slow or missing reply is not such a report and does not justify a Herdr wake-up. Keep all requests, details, and decisions in agmsg; do not use Herdr for message contents. Do not use `SendMessage`, `send_message` or `swarm`.
 - Pass the body through standard input or a file, not as an argument.
   ```bash
   ~/.agents/skills/agmsg/scripts/send.sh <team> <you> <to> --body - <<'EOF'

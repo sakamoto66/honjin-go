@@ -29,13 +29,13 @@ WT_HOME = Path(os.environ.get("PT_WT_HOME") or HOME / ".project-team-wt")
 SCRIPT = Path(__file__).resolve()
 SKILL_DIR = SCRIPT.parent.parent
 
-TYPES = ("claude-code", "antigravity")
+TYPES = ("claude-code", "antigravity", "opencode")
 GROUP_STATES = ("planning", "working", "review", "waiting_user", "done", "aborted", "closed")
 FINISHED = ("done", "aborted", "closed")
 ROW_WIDTH = 3
 STALL_SECONDS = 600
 # Files agmsg itself writes into a project; they do not count as unsaved work.
-AGMSG_FILES = (".claude/settings.local.json", ".agent/")
+AGMSG_FILES = (".claude/settings.local.json", ".agent/", ".opencode/rules/agmsg.md")
 
 
 class Fail(Exception):
@@ -113,11 +113,9 @@ def is_git(path):
     return git(["rev-parse", "--git-dir"], path, check=False).returncode == 0
 
 
-def project_root():
-    """Main checkout (also from a worktree); outside git, the nearest .project-team."""
-    if os.environ.get("PT_ROOT"):
-        return Path(os.environ["PT_ROOT"]).resolve()
-    cwd = Path.cwd().resolve()
+def project_root_at(path):
+    """Resolve the canonical project root for a pane cwd, including Git worktrees."""
+    cwd = Path(path).resolve()
     p = git(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd, check=False)
     if p.returncode == 0:
         common = Path(p.stdout.strip())
@@ -127,6 +125,13 @@ def project_root():
         if d != HOME and (d / ".project-team").is_dir():
             return d
     return cwd
+
+
+def project_root():
+    """Main checkout (also from a worktree); outside git, the nearest .project-team."""
+    if os.environ.get("PT_ROOT"):
+        return Path(os.environ["PT_ROOT"]).resolve()
+    return project_root_at(Path.cwd())
 
 
 def slug(text):
@@ -181,8 +186,79 @@ def panes():
     return herdr("pane", "list")["panes"]
 
 
-def labeled(label):
-    return next((p for p in panes() if p.get("label") == label), None)
+def role_label(team, role, group=None):
+    """Herdr-visible name; group role names retain agmsg's team:agent contract."""
+    return f"{team}:{group}-{role}" if group else f"{team}:{role}"
+
+
+def group_member_label(team, group, member_name):
+    if member_name == f"{group}-leader":
+        return role_label(team, "leader", group)
+    prefix = f"{group}-wk-"
+    if member_name.startswith(prefix):
+        return role_label(team, f"wk-{member_name[len(prefix):]}", group)
+    return None
+
+
+@contextlib.contextmanager
+def role_lock(root, label):
+    """Serialize claims for one logical team/group role across pt processes."""
+    lock_dir = data_dir(root) / "pmo" / "role-locks"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_name = hashlib.sha256(label.encode("utf-8")).hexdigest() + ".lock"
+    lock_path = lock_dir / lock_name
+    lock_file = lock_path.open("a")
+    try:
+        try:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as e:
+            raise Fail(f"role {label!r} is already being claimed by another pt process") from e
+        yield
+    finally:
+        try:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+        finally:
+            lock_file.close()
+
+
+def pane_project_root(pane, label):
+    cwd = pane.get("cwd")
+    if not cwd:
+        raise Fail(f"pane {pane.get('pane_id', '?')} named {label!r} has no cwd to verify its project")
+    try:
+        return project_root_at(cwd)
+    except (OSError, ValueError) as e:
+        raise Fail(f"could not verify project root for pane {pane.get('pane_id', '?')} named {label!r}: {e}") from e
+
+
+def labeled(label, root=None, pane_list=None):
+    matches = [p for p in (pane_list if pane_list is not None else panes()) if p.get("label") == label]
+    if root is None:
+        if len(matches) > 1:
+            details = ", ".join(
+                f"{p.get('pane_id', '?')} (cwd={p.get('cwd', 'unknown')})" for p in matches
+            )
+            raise Fail(f"multiple Herdr panes are named {label!r}: {details}")
+        return matches[0] if matches else None
+
+    expected = Path(root).resolve()
+    valid, invalid = [], []
+    for pane in matches:
+        actual = pane_project_root(pane, label)
+        (valid if actual == expected else invalid).append((pane, actual))
+    if len(valid) > 1:
+        details = ", ".join(
+            f"{p.get('pane_id', '?')} (cwd={p.get('cwd', 'unknown')})" for p, _ in valid
+        )
+        raise Fail(f"multiple panes named {label!r} belong to project {expected}: {details}")
+    if valid:
+        return valid[0][0]
+    if invalid:
+        details = ", ".join(
+            f"{p.get('pane_id', '?')} belongs to {actual}" for p, actual in invalid
+        )
+        raise Fail(f"pane label {label!r} exists, but none belongs to project {expected}: {details}")
+    return None
 
 
 def layout(pane_id):
@@ -195,10 +271,19 @@ def layout(pane_id):
 def caller_type():
     if os.environ.get("PT_AGENT_TYPE"):
         return os.environ["PT_AGENT_TYPE"]
-    if os.environ.get("ANTIGRAVITY_SOURCE_METADATA"):
-        return "antigravity"
-    if os.environ.get("CLAUDECODE") or os.environ.get("CLAUDE_CODE_SESSION_ID"):
-        return "claude-code"
+    marked = [
+        agent_type
+        for agent_type, names in (
+            ("antigravity", ("ANTIGRAVITY_SOURCE_METADATA",)),
+            ("claude-code", ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID")),
+            ("opencode", ("OPENCODE",)),
+        )
+        if any(os.environ.get(n) for n in names)
+    ]
+    if len(marked) == 1:
+        return marked[0]
+    # No marker, or several: a CLI started from another CLI inherits its variables,
+    # so the nearest parent process decides.
     pid = os.getpid()
     for _ in range(10):
         out = run(["ps", "-o", "ppid=,comm=", "-p", pid], check=False).stdout.split(None, 1)
@@ -209,10 +294,47 @@ def caller_type():
             return "antigravity"
         if comm.startswith("claude"):
             return "claude-code"
+        if comm.startswith("opencode"):
+            return "opencode"
         pid = int(out[0])
         if pid <= 1:
             break
-    return "claude-code"
+    return marked[0] if marked else "claude-code"
+
+
+# True when agmsg has a definition it can spawn: a built-in type or a trusted plugin.
+SPAWNABLE_CHECK = (
+    '. "$1/lib/type-registry.sh"; agmsg_is_known_type "$2" && '
+    '{ [ "$(agmsg_type_get "$2" spawnable)" = yes ] || [ -n "$(agmsg_type_get "$2" spawn)" ]; }'
+)
+
+
+def launch_type(requested):
+    """The type to launch: --type, else the caller's. Fails before anything is created."""
+    agent_type = requested or caller_type()
+    if agent_type in TYPES:
+        return agent_type
+    # The name becomes a directory name inside agmsg.
+    valid = re.fullmatch(r"[a-z0-9][a-z0-9-]*", agent_type)
+    p = run(["bash", "-c", SPAWNABLE_CHECK, "bash", AGMSG, agent_type], check=False) if valid else None
+    if p is None or p.returncode != 0:
+        detail = p.stderr.strip() if p else ""
+        raise Fail(
+            f"agmsg has no definition that can start {agent_type!r}. Nothing was started.\n"
+            f"To add it from the CLI's help, follow {SKILL_DIR / 'references' / 'add-cli.md'}"
+            + (f"\n{detail}" if detail else "")
+        )
+    print(f"warning: {agent_type} is not verified with project-team", file=sys.stderr)
+    return agent_type
+
+
+def launch_model(agent_type, requested):
+    """OpenCode's interactive CLI uses its configured default, not a --model flag."""
+    if agent_type == "opencode":
+        if requested:
+            print("warning: --model is ignored for OpenCode; using its default model", file=sys.stderr)
+        return None
+    return requested
 
 
 def trust_antigravity(root, project):
@@ -258,7 +380,7 @@ def spawn(root, name, agent_type, project, anchor, split, model, prompt):
     ensure_delivery(agent_type, project)
     cmd = [AGMSG / "spawn.sh", agent_type, name, "--team", team, "--project", project]
     cmd += ["--terminal-driver", "herdr", "--split", split, "--no-wait"]
-    if model:
+    if model and agent_type != "opencode":
         cmd += ["--model", model]
     cmd += ["--boot-prompt", prompt]
     env = dict(os.environ, HERDR_PANE_ID=anchor, HERDR_ENV="1")
@@ -271,11 +393,15 @@ def spawn(root, name, agent_type, project, anchor, split, model, prompt):
 
 
 def boot_prompt(root, name, role, task):
+    # Quoted only when a path needs it (spaces, for example).
+    skill, procedure, script = (
+        shlex.quote(str(p)) for p in (SKILL_DIR / "SKILL.md", SKILL_DIR / "references" / f"{role}.md", SCRIPT)
+    )
     return (
-        f"Read {SKILL_DIR}/SKILL.md and {SKILL_DIR}/references/{role}.md, "
+        f"Read {skill} and {procedure}, "
         f"then act as {name} of project-team.\n"
         "Write messages and reports in the user's language.\n"
-        f"team={team_name(root)} root={root} pt={SCRIPT}\n"
+        f"team={team_name(root)} root={root} pt={script}\n"
         f"{task}"
     )
 
@@ -306,28 +432,36 @@ def methods_hints(root):
 def cmd_init(args):
     # Before anything is created, and with everything that is missing listed at once.
     require_all()
+    agent_type = launch_type(args.type)
     root = project_root()
     team = team_name(root)
     (data_dir(root) / "pmo" / "groups").mkdir(parents=True, exist_ok=True)
-    if is_git(root):
-        exclude = Path(
-            git(["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"], root)
-            .stdout.strip()
-        )
-        text = exclude.read_text() if exclude.exists() else ""
-        if ".project-team/" not in text.splitlines():
-            exclude.parent.mkdir(parents=True, exist_ok=True)
-            exclude.write_text(text.rstrip("\n") + ("\n" if text else "") + ".project-team/\n")
-    agent_type = args.type or caller_type()
-    run([AGMSG / "join.sh", team, "pm", agent_type, root])
-    ensure_delivery(agent_type, root)
-    herdr("pane", "rename", os.environ["HERDR_PANE_ID"], f"{team}:pm")
+    label = role_label(team, "pm")
+    with role_lock(root, label):
+        pane = herdr("pane", "get", os.environ["HERDR_PANE_ID"])["pane"]
+        if pane_project_root(pane, label) != root:
+            raise Fail(f"the current pane does not belong to this project root ({root}); pm was not joined")
+        existing = labeled(label, root)
+        if existing and existing["pane_id"] != pane["pane_id"]:
+            raise Fail(f"pm role {label!r} is already assigned to pane {existing['pane_id']}")
+        if is_git(root):
+            exclude = Path(
+                git(["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"], root)
+                .stdout.strip()
+            )
+            text = exclude.read_text() if exclude.exists() else ""
+            if ".project-team/" not in text.splitlines():
+                exclude.parent.mkdir(parents=True, exist_ok=True)
+                exclude.write_text(text.rstrip("\n") + ("\n" if text else "") + ".project-team/\n")
+        run([AGMSG / "join.sh", team, "pm", agent_type, root])
+        ensure_delivery(agent_type, root)
+        herdr("pane", "rename", pane["pane_id"], label)
     listed = run([AGMSG / "identities.sh", root, agent_type], check=False).stdout
     clash = sorted(
         f"{t}:{n}" for t, n in (l.split("\t") for l in listed.splitlines() if "\t" in l)
         if t != team and n in ("pm", "pmo")
     )
-    print(f"team={team}\nroot={root}\ntype={agent_type}\npt={SCRIPT}")
+    print(f"team={team}\nroot={root}\ntype={agent_type}\npt={shlex.quote(str(SCRIPT))}")
     print(f"next: run agmsg `actas pm` (team {team}) in this session")
     for hint in methods_hints(root):
         print(f"methods: {hint} (see references/pm.md)")
@@ -338,29 +472,65 @@ def cmd_init(args):
         )
 
 
+def pm_pane(root, team):
+    """Resolve this project's unique pm pane, or label this verified caller pane."""
+    label = role_label(team, "pm")
+    with role_lock(root, label):
+        pm = labeled(label, root)
+        if pm:
+            return pm
+        if not groups_dir(root).is_dir():
+            raise Fail("there is no pm pane. Run `pt.py init` first")
+        pane = herdr("pane", "get", os.environ["HERDR_PANE_ID"])["pane"]
+        if pane_project_root(pane, label) != Path(root).resolve():
+            raise Fail(f"the current pane does not belong to this project root ({root}); it cannot be labeled pm")
+        old = pane.get("label") or ""
+        # A caller already labeled as any pm/pmo/dashboard/group role cannot be claimed as pm.
+        _, colon, role = old.rpartition(":")
+        if old.startswith(f"{team}:") or (colon and re.fullmatch(r"pmo|dashboard|[a-z]{3}-(leader|wk-.+)", role)):
+            raise Fail(f"there is no pm pane, and this pane belongs to another role ({old}). Run `pt.py pmo` in pm's pane")
+        herdr("pane", "rename", pane["pane_id"], label)
+        print(f"labeled this pane {label}" + (f" (it was {old})" if old else ""))
+        return pane
+
+
 def cmd_pmo(args):
     require_herdr()
     root = project_root()
     team = team_name(root)
-    pm = labeled(f"{team}:pm")
-    if not pm:
-        raise Fail("there is no pm pane. Run `pt.py init` first")
-    pmo = labeled(f"{team}:pmo")
+    pm = pm_pane(root, team)
+    pmo_label = role_label(team, "pmo")
+    pmo = labeled(pmo_label, root)
+    agent_type = None
+    model = None
     if not pmo:
-        spawn(
-            root, "pmo", args.type or caller_type(), root, pm["pane_id"], "h", args.model,
-            boot_prompt(root, "pmo", "pmo", read_task(args.task_file)),
-        )
-        pmo = labeled(f"{team}:pmo")
-    if not labeled(f"{team}:dashboard"):
+        agent_type = launch_type(args.type)
+        model = launch_model(agent_type, args.model)
+    with role_lock(root, pmo_label):
+        pmo = labeled(pmo_label, root)
         if not pmo:
-            raise Fail("cannot create the dashboard: the pmo pane was not found")
-        pane = herdr(
-            "pane", "split", pmo["pane_id"], "--direction", "down", "--no-focus", "--cwd", str(root)
-        )["pane"]["pane_id"]
-        herdr("pane", "rename", pane, f"{team}:dashboard")
-        command = f"PT_ROOT={shlex.quote(str(root))} python3 {shlex.quote(str(SCRIPT))} dashboard --watch"
-        herdr("pane", "run", pane, command)
+            if agent_type is None:
+                agent_type = launch_type(args.type)
+                model = launch_model(agent_type, args.model)
+            spawn(
+                root, "pmo", agent_type, root, pm["pane_id"], "h", model,
+                boot_prompt(root, "pmo", "pmo", read_task(args.task_file)),
+            )
+            pmo = labeled(pmo_label, root)
+        if not pmo:
+            raise Fail(f"pmo pane {pmo_label!r} was not created or could not be verified")
+        dashboard_label = role_label(team, "dashboard")
+        if not labeled(dashboard_label, root):
+            pane_id = herdr(
+                "pane", "split", pmo["pane_id"], "--direction", "down", "--no-focus", "--cwd", str(root)
+            )["pane"]["pane_id"]
+            herdr("pane", "rename", pane_id, dashboard_label)
+            pane = herdr("pane", "get", pane_id)["pane"]
+            if pane_project_root(pane, dashboard_label) != Path(root).resolve():
+                raise Fail(f"new dashboard pane {pane_id} does not belong to project root {root}")
+            labeled(dashboard_label, root)
+            command = f"PT_ROOT={shlex.quote(str(root))} python3 {shlex.quote(str(SCRIPT))} dashboard --watch"
+            herdr("pane", "run", pane_id, command)
     print("placed pmo and the dashboard")
 
 
@@ -388,40 +558,48 @@ def cmd_group_create(args):
     team = team_name(root)
     g = args.group
     check_group_name(g)
-    if group_path(root, g).exists():
-        raise Fail(f"group name {g} is already used. Choose another name")
     task = read_task(args.task_file)
     if not task:
         raise Fail("the request in --task-file is empty")
-    state = {
-        "group": g, "mission": args.mission, "status": "planning", "created": now(),
-        "goals": [{"text": t, "done": False} for t in args.goal],
-        "note": "", "waiting_on_user": "", "members": {},
-        "workdir": str(root), "branch": "", "reports": [],
-    }
-    if is_git(root) and not args.no_worktree:
-        branch = f"pt/{g}/main"
-        state["workdir"] = str(make_worktree(root, f"{g}/main", branch, args.base))
-        state["branch"] = branch
-    agent_type = args.type or caller_type()
-    workdir = Path(state["workdir"])
-    ws = herdr("workspace", "create", "--label", f"{g}: {args.mission}"[:60], "--cwd", str(workdir),
-               "--no-focus")
-    state["workspace"] = ws["workspace"]["workspace_id"]
-    root_pane = ws["root_pane"]["pane_id"]
+    agent_type = launch_type(args.type)
+    model = launch_model(agent_type, args.model)
     name = f"{g}-leader"
-    state["members"][name] = member(agent_type, workdir, args.model, root)
-    save_group(root, state)
-    try:
-        spawn(root, name, agent_type, workdir, root_pane, "v", args.model,
-              boot_prompt(root, name, "leader", f"group={g}\n{task}"))
-    except Fail:
-        herdr("workspace", "close", state["workspace"])
-        group_path(root, g).unlink()
-        raise
-    if labeled(f"{team}:{name}"):
-        herdr("pane", "close", root_pane)
-    print(f"group={g} workspace={state['workspace']} leader={name} workdir={workdir}")
+    label = role_label(team, "leader", g)
+    with role_lock(root, label):
+        if group_path(root, g).exists():
+            raise Fail(f"group name {g} is already used. Choose another name")
+        if labeled(label, root):
+            raise Fail(f"leader role {label!r} already has a pane; resolve it before creating this group")
+        state = {
+            "group": g, "mission": args.mission, "status": "planning", "created": now(),
+            "goals": [{"text": t, "done": False} for t in args.goal],
+            "note": "", "waiting_on_user": "", "members": {},
+            "workdir": str(root), "branch": "", "reports": [],
+        }
+        if is_git(root) and not args.no_worktree:
+            branch = f"pt/{g}/main"
+            state["workdir"] = str(make_worktree(root, f"{g}/main", branch, args.base))
+            state["branch"] = branch
+        workdir = Path(state["workdir"])
+        ws = herdr("workspace", "create", "--label", f"{g}: {args.mission}"[:60], "--cwd", str(workdir),
+                   "--no-focus")
+        state["workspace"] = ws["workspace"]["workspace_id"]
+        root_pane = ws["root_pane"]["pane_id"]
+        state["members"][name] = member(agent_type, workdir, model, root)
+        save_group(root, state)
+        try:
+            spawn(root, name, agent_type, workdir, root_pane, "v", model,
+                  boot_prompt(root, name, "leader", f"group={g}\n{task}"))
+        except Fail:
+            herdr("workspace", "close", state["workspace"])
+            group_path(root, g).unlink()
+            raise
+        leader = labeled(label, root)
+        if not leader:
+            raise Fail(f"leader pane {label!r} was not created or could not be verified")
+        if leader["pane_id"] != root_pane:
+            herdr("pane", "close", root_pane)
+        print(f"group={g} workspace={state['workspace']} leader={name} workdir={workdir}")
 
 
 def member(agent_type, project, model, root):
@@ -434,15 +612,17 @@ def member(agent_type, project, model, root):
 def worker_anchor(root, g, state):
     """Where the next worker goes: three columns under the leader, then stack them."""
     team = team_name(root)
-    by_label = {p.get("label"): p["pane_id"] for p in panes()}
-    leader = by_label.get(f"{team}:{g}-leader")
-    if not leader:
+    leader_pane = labeled(role_label(team, "leader", g), root)
+    if not leader_pane:
         raise Fail(f"there is no {g}-leader pane")
-    ids = {
-        by_label[f"{team}:{n}"]
-        for n, m in state["members"].items()
-        if m["active"] and "-wk-" in n and f"{team}:{n}" in by_label
-    }
+    leader = leader_pane["pane_id"]
+    ids = set()
+    for name, member_state in state["members"].items():
+        label = group_member_label(team, g, name)
+        if member_state.get("active") and label and "-wk-" in name:
+            worker_pane = labeled(label, root)
+            if worker_pane:
+                ids.add(worker_pane["pane_id"])
     if not ids:
         return leader, "v"
     rects = [(p["rect"], p["pane_id"]) for p in layout(leader)["panes"] if p["pane_id"] in ids]
@@ -460,13 +640,20 @@ def worker_anchor(root, g, state):
 def equalize_columns(root, g):
     """Give the worker columns equal widths while they are still a single row."""
     team = team_name(root)
-    leader = labeled(f"{team}:{g}-leader")
-    if not leader:
+    leader_pane = labeled(role_label(team, "leader", g), root)
+    if not leader_pane:
         return
-    prefix = f"{team}:{g}-wk-"
-    ids = {p["pane_id"] for p in panes() if (p.get("label") or "").startswith(prefix)}
+    leader = leader_pane["pane_id"]
+    state = load_group(root, g)
+    ids = set()
+    for name, member_state in state["members"].items():
+        label = group_member_label(team, g, name)
+        if member_state.get("active") and label and "-wk-" in name:
+            worker_pane = labeled(label, root)
+            if worker_pane:
+                ids.add(worker_pane["pane_id"])
     rects = sorted(
-        (p for p in layout(leader["pane_id"])["panes"] if p["pane_id"] in ids),
+        (p for p in layout(leader)["panes"] if p["pane_id"] in ids),
         key=lambda p: p["rect"]["x"],
     )
     if len({p["rect"]["y"] for p in rects}) != 1:
@@ -474,7 +661,7 @@ def equalize_columns(root, g):
     for i in range(len(rects) - 1):
         r = rects[i]["rect"]
         ratio = next(
-            (s["ratio"] for s in layout(leader["pane_id"])["splits"]
+            (s["ratio"] for s in layout(leader)["splits"]
              if s["direction"] == "right" and s["rect"]["x"] == r["x"]
              and s["rect"]["y"] == r["y"] and s["rect"]["width"] > r["width"]),
             None,
@@ -493,37 +680,44 @@ def cmd_worker(args):
     require_herdr()
     root = project_root()
     g = args.group
-    state = load_group(root, g)
-    if state["status"] in FINISHED:
-        raise Fail(f"group {g} is {state['status']}")
     if not re.fullmatch(r"[a-z0-9]+(-[0-9]+)?", args.role):
         raise Fail("a role is lowercase letters and digits (number the same role -1, -2)")
     name = f"{g}-wk-{args.role}"
-    if state["members"].get(name, {}).get("active"):
-        raise Fail(f"{name} is already running. Add a number suffix")
     task = read_task(args.task_file)
     if not task:
         raise Fail("the request in --task-file is empty")
-    workdir = Path(state["workdir"])
-    extra = f"group={g}\n"
-    if args.worktree:
-        if not state["branch"]:
-            raise Fail("this group does not use a worktree")
-        branch = f"pt/{g}/{args.role}"
-        workdir = make_worktree(root, f"{g}/{args.role}", branch, state["branch"])
-        extra += f"branch={branch} (merge into {state['branch']})\n"
-    agent_type = args.type or caller_type()
-    anchor, split = worker_anchor(root, g, state)
-    spawn(root, name, agent_type, workdir, anchor, split, args.model,
-          boot_prompt(root, name, "worker", extra + task))
-    state = load_group(root, g)
-    state["members"][name] = member(agent_type, workdir, args.model, root)
-    save_group(root, state)
-    try:
-        equalize_columns(root, g)
-    except Fail as e:
-        print(f"warning: could not adjust the widths: {e}", file=sys.stderr)
-    print(f"worker={name} workdir={workdir}")
+    label = role_label(team_name(root), f"wk-{args.role}", g)
+    with role_lock(root, label):
+        state = load_group(root, g)
+        if state["status"] in FINISHED:
+            raise Fail(f"group {g} is {state['status']}")
+        if state["members"].get(name, {}).get("active"):
+            raise Fail(f"{name} is already running. Add a number suffix")
+        if labeled(label, root):
+            raise Fail(f"worker role {label!r} already has a pane; release it before starting another")
+        agent_type = launch_type(args.type)
+        model = launch_model(agent_type, args.model)
+        workdir = Path(state["workdir"])
+        extra = f"group={g}\n"
+        if args.worktree:
+            if not state["branch"]:
+                raise Fail("this group does not use a worktree")
+            branch = f"pt/{g}/{args.role}"
+            workdir = make_worktree(root, f"{g}/{args.role}", branch, state["branch"])
+            extra += f"branch={branch} (merge into {state['branch']})\n"
+        anchor, split = worker_anchor(root, g, state)
+        spawn(root, name, agent_type, workdir, anchor, split, model,
+              boot_prompt(root, name, "worker", extra + task))
+        state = load_group(root, g)
+        state["members"][name] = member(agent_type, workdir, model, root)
+        save_group(root, state)
+        # A non-unique or unverified label must not be used as an anchor later.
+        labeled(label, root)
+        try:
+            equalize_columns(root, g)
+        except Fail as e:
+            print(f"warning: could not adjust the widths: {e}", file=sys.stderr)
+        print(f"worker={name} workdir={workdir}")
 
 
 def despawn(root, sender, name, force):
@@ -538,16 +732,20 @@ def despawn(root, sender, name, force):
 
 def cmd_release(args):
     root = project_root()
-    state = load_group(root, args.group)
     name = f"{args.group}-wk-{args.role}"
-    if name not in state["members"]:
-        raise Fail(f"{name} is not a member")
-    ok = despawn(root, f"{args.group}-leader", name, args.force)
-    if not ok and labeled(f"{team_name(root)}:{name}"):
-        raise Fail(f"could not stop {name}. Check that it is idle; use --force if needed")
-    state = load_group(root, args.group)
-    state["members"][name]["active"] = False
-    save_group(root, state)
+    label = group_member_label(team_name(root), args.group, name)
+    if not label:
+        raise Fail(f"{name} is not a valid member role")
+    with role_lock(root, label):
+        state = load_group(root, args.group)
+        if name not in state["members"]:
+            raise Fail(f"{name} is not a member")
+        ok = despawn(root, f"{args.group}-leader", name, args.force)
+        if not ok and labeled(label, root):
+            raise Fail(f"could not stop {name}. Check that it is idle; use --force if needed")
+        state = load_group(root, args.group)
+        state["members"][name]["active"] = False
+        save_group(root, state)
     print(f"stopped {name} (the worktree and branch remain)")
 
 
@@ -577,11 +775,17 @@ def cmd_close(args):
     # Workers first, the leader last.
     for name in sorted(state["members"], key=lambda n: n.endswith("-leader")):
         if state["members"][name]["active"]:
-            # A member whose pane is already gone cannot block the close.
-            if despawn(root, "pm", name, True) or not labeled(f"{team_name(root)}:{name}"):
-                state["members"][name]["active"] = False
-            else:
+            label = group_member_label(team_name(root), args.group, name)
+            if not label:
                 left.append(name)
+                continue
+            with role_lock(root, label):
+                # A member whose pane is already gone cannot block the close.
+                if despawn(root, "pm", name, True) or not labeled(label, root):
+                    state["members"][name]["active"] = False
+                    save_group(root, state)
+                else:
+                    left.append(name)
     if left:
         save_group(root, state)
         raise Fail("members that cannot be stopped: " + ", ".join(left))
@@ -909,7 +1113,7 @@ def issue_section(root):
 def snapshot(root):
     """Join group state files with what herdr sees now."""
     team = team_name(root)
-    by_label = {p.get("label"): p for p in panes()}
+    pane_list = panes()
     rows, alerts = [], []
     for state in all_groups(root):
         if state["status"] == "closed":
@@ -919,7 +1123,17 @@ def snapshot(root):
         for name, m in state["members"].items():
             if not m["active"]:
                 continue
-            pane = by_label.get(f"{team}:{name}")
+            label = group_member_label(team, g, name)
+            if not label:
+                members[name] = "blocked"
+                alerts.append((g, name, f"unrecognized member role {name}"))
+                continue
+            try:
+                pane = labeled(label, root, pane_list)
+            except Fail as e:
+                members[name] = "blocked"
+                alerts.append((g, name, str(e)))
+                continue
             members[name] = pane.get("agent_status", "unknown") if pane else "gone"
             if members[name] in ("blocked", "gone"):
                 alerts.append((g, name, members[name]))
@@ -1080,7 +1294,7 @@ def notify(root, group, text):
     recipients = ["pm"]
     if not text.startswith(f"{group}-leader"):
         recipients.append(f"{group}-leader")
-    sender = "pmo" if labeled(f"{team}:pmo") else "pm"
+    sender = "pmo" if labeled(role_label(team, "pmo"), root) else "pm"
     for to in recipients:
         if to != sender:
             run([AGMSG / "send.sh", team, sender, to, "--body", "-"], check=False, stdin=body)
@@ -1261,12 +1475,17 @@ def main():
         p.set_defaults(func=func)
         return p
 
+    type_help = f"{', '.join(TYPES)} or another type agmsg defines (default: the caller's CLI)"
+
     def launch_options(p):
-        p.add_argument("--type", choices=TYPES, help="default: the same CLI as the caller")
-        p.add_argument("--model", help="model ID for the launched CLI")
+        p.add_argument("--type", help=type_help)
+        p.add_argument(
+            "--model",
+            help="model ID for the launched CLI (ignored for OpenCode; it uses its default model)",
+        )
 
     p = add("init", cmd_init, "pm: prepare the project")
-    p.add_argument("--type", choices=TYPES)
+    p.add_argument("--type", help=type_help)
     p = add("pmo", cmd_pmo, "pm: place pmo and the dashboard")
     launch_options(p)
     p.add_argument("--task-file")

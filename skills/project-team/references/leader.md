@@ -23,13 +23,14 @@ Layout: the leader is at the top of the space, workers below (three columns; fro
 ## Starting and releasing workers
 
 ```bash
-pt worker <g> <role> --task-file <path> [--worktree] [--type claude-code|antigravity] [--model <id>]
+pt worker <g> <role> --task-file <path> [--worktree] [--type claude-code|antigravity|opencode|<added>] [--model <id>]
 pt release <g> <role>
 ```
 
 - Give a worker that changes code `--worktree` (branch `pt/<g>/<role>`). Investigation and review do not get one.
+- A group role's Herdr label is `<team>:<g>-<role>` (`<team>:<g>-leader`, `<team>:<g>-wk-<role>`). `pt worker` claims that exact role once; duplicate or project-root-mismatched panes are rejected rather than selected.
 - Write in the request file: purpose, scope and out of scope, how to confirm completion, permissions granted and prohibitions, workers to cooperate with, dependency setup.
-- Choose the model by the difficulty of the work.
+- Choose the model by the difficulty of the work. For OpenCode, omit `--model`; it uses its configured default.
 - Release a worker whose role is finished. The leader decides.
 - Confirm it started by its agmsg reply. With no reply, look with `peek.sh <team> <name>`.
 
