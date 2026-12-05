@@ -36,16 +36,18 @@ To update, run the install command again. To remove:
 npx skills remove project-team -g
 ```
 
+This removes only the skill's files. The `agmsgd` background service, the hooks written into your projects, the entries added to `trustedWorkspaces`, the worktrees and branches (`~/.project-team-wt/`), `.project-team/`, its line in `.git/info/exclude` and the agmsg teams remain; see [Permissions and safety](#permissions-and-safety). Note that `agmsg daemon disable` also affects other projects that use `agmsgd`.
+
 ## Requirements
 
 | Requirement | Notes |
 |---|---|
 | Linux or macOS | |
 | [herdr](https://github.com/herdrdev/herdr) | Agents must run inside a herdr pane (`HERDR_ENV=1`) |
-| [agmsg](https://github.com/fujibee/agmsg) | Installed in `~/.agents/skills/agmsg/` (for example with `npx agmsg`, keeping the default name). agmsg has its own requirements |
+| [agmsg](https://github.com/fujibee/agmsg) | Installed in `~/.agents/skills/agmsg/` (for example with `npx agmsg`, keeping the default name). agmsg has its own requirements. This skill uses agmsg's `agmsgd` delivery, which needs Node.js 22.13 or later and a systemd user service (Linux) or launchd (macOS). Without them `pt.py` only warns and goes on, and automatic message delivery is not set up |
 | [Claude Code](https://code.claude.com/docs/en/overview) or [Antigravity CLI](https://antigravity.google/product/antigravity-cli) | The CLI the agents run in (`claude` or `agy`) |
 | [Python](https://www.python.org/downloads/) 3.9 or later | Standard library only |
-| [git](https://git-scm.com/downloads) | |
+| [git](https://git-scm.com/downloads) 2.31 or later | `pt.py init` does not check the version |
 | [GitHub CLI `gh`](https://cli.github.com/) (optional) | Pull requests and GitHub issues |
 | `flock`, from [util-linux](https://github.com/util-linux/util-linux) (optional) | Serializes heavy jobs of several groups |
 
@@ -108,7 +110,8 @@ Read this before you use the skill. It starts several coding agents that act on 
 
 **What the scripts change on your machine**
 
-- `pt.py` turns on agmsg's `agmsgd` delivery for the project directory and the directories where it starts agents, unless it is already on or another choice was made there. agmsg registers a background service that starts at login for this (`~/.agents/skills/agmsg/scripts/agmsg daemon disable` stops and removes it).
+- `pt.py` turns on agmsg's `agmsgd` delivery for the project directory and the directories where it starts agents, unless it is already on or another choice was made there. agmsg registers a background service that starts at login for this (`~/.agents/skills/agmsg/scripts/agmsg daemon disable` stops and removes it, for every project that uses `agmsgd`).
+- agmsg also writes its hooks into the project and the group worktrees: `.claude/settings.local.json` (Claude Code) or `.agent/rules/agmsg.md` (Antigravity). The skill does not add them to git's exclude list; check before committing.
 - For Antigravity agents, if the project is already in `trustedWorkspaces` of the Antigravity CLI settings, `pt.py` adds the group's worktree to that list.
 - `pt.py` creates git worktrees and branches, edits `.git/info/exclude`, and creates, renames and closes herdr panes and spaces.
 - `pt.py issue github` only previews unless `--yes` is given; with `--yes` it creates a GitHub issue.
@@ -117,7 +120,7 @@ Read this before you use the skill. It starts several coding agents that act on 
 
 - **It has no authentication.** Any user or program that can connect to `127.0.0.1` on your machine can read what it serves.
 - Registering an HTML file also serves its folder and everything below it, including uncommitted files. Do not register places that hold secrets or personal information.
-- HTML files are shown in a sandbox, but their scripts do run. Open only files you are willing to run in your browser.
+- HTML files, including any in `.project-team/` (also ones written by agents), are shown in a sandbox, but their scripts do run and can access the network. Open only files you are willing to run in your browser.
 
 ## License
 

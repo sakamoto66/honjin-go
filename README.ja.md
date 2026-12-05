@@ -36,16 +36,18 @@ python3 ~/.agents/skills/project-team/scripts/pt.py --help
 npx skills remove project-team -g
 ```
 
+削除されるのはスキルのファイルだけです。`agmsgd` のバックグラウンドサービス、プロジェクトに書き込まれた hook、`trustedWorkspaces` への追記、worktree とブランチ（`~/.project-team-wt/`）、`.project-team/`、`.git/info/exclude` の行、agmsg のチームは残ります。[権限と安全上の注意](#権限と安全上の注意)を参照してください。`agmsg daemon disable` は、`agmsgd` を使うほかのプロジェクトにも影響します。
+
 ## 必要なもの
 
 | 必要なもの | 補足 |
 |---|---|
 | Linux または macOS | |
 | [herdr](https://github.com/herdrdev/herdr) | エージェントは herdr の pane の中で動かします（`HERDR_ENV=1`） |
-| [agmsg](https://github.com/fujibee/agmsg) | `~/.agents/skills/agmsg/` にインストールします（例: `npx agmsg`。名前は既定のまま）。agmsg 自体の要件もあります |
+| [agmsg](https://github.com/fujibee/agmsg) | `~/.agents/skills/agmsg/` にインストールします（例: `npx agmsg`。名前は既定のまま）。agmsg 自体の要件もあります。このスキルは agmsg の `agmsgd` 配信を使います。Node.js 22.13 以降と、systemd のユーザーサービス（Linux）または launchd（macOS）が必要です。ない場合、`pt.py` は警告を出すだけで続行し、メッセージの自動配信は設定されません |
 | [Claude Code](https://code.claude.com/docs/en/overview) または [Antigravity CLI](https://antigravity.google/product/antigravity-cli) | エージェントを動かす CLI（`claude` または `agy`） |
 | [Python](https://www.python.org/downloads/) 3.9 以降 | 標準ライブラリのみ使用 |
-| [git](https://git-scm.com/downloads) | |
+| [git](https://git-scm.com/downloads) 2.31 以降 | `pt.py init` はバージョンを確認しません |
 | [GitHub CLI `gh`](https://cli.github.com/)（任意） | pull request と GitHub issue |
 | `flock`（[util-linux](https://github.com/util-linux/util-linux)、任意） | 複数グループの重い処理を直列化 |
 
@@ -108,7 +110,8 @@ python3 ~/.agents/skills/project-team/scripts/pt.py ui [--port N]
 
 **スクリプトが端末に加える変更**
 
-- `pt.py` は、プロジェクトのディレクトリとエージェントを起動するディレクトリで agmsg の `agmsgd` 配信を有効にします（すでに有効な場合と、別の方法が選ばれている場合を除く）。このとき agmsg は、ログイン時に起動するバックグラウンドサービスを登録します（`~/.agents/skills/agmsg/scripts/agmsg daemon disable` で停止と削除ができます）。
+- `pt.py` は、プロジェクトのディレクトリとエージェントを起動するディレクトリで agmsg の `agmsgd` 配信を有効にします（すでに有効な場合と、別の方法が選ばれている場合を除く）。このとき agmsg は、ログイン時に起動するバックグラウンドサービスを登録します（`~/.agents/skills/agmsg/scripts/agmsg daemon disable` で停止と削除ができます。`agmsgd` を使うすべてのプロジェクトが対象です）。
+- このとき agmsg は、プロジェクトとグループの worktree に hook を書き込みます（Claude Code は `.claude/settings.local.json`、Antigravity は `.agent/rules/agmsg.md`）。スキルはこれらを git の除外に追加しないので、commit の前に確認してください。
 - Antigravity のエージェントでは、プロジェクトが Antigravity CLI の設定の `trustedWorkspaces` にすでに含まれる場合、`pt.py` はグループの worktree もそのリストに追加します。
 - `pt.py` は、git の worktree とブランチを作り、`.git/info/exclude` を編集し、herdr の pane と space を作成、改名、終了します。
 - `pt.py issue github` は、`--yes` がなければプレビューだけです。`--yes` を付けると GitHub issue を作成します。
@@ -117,7 +120,7 @@ python3 ~/.agents/skills/project-team/scripts/pt.py ui [--port N]
 
 - **認証はありません。** あなたの端末の `127.0.0.1` に接続できるユーザーやプログラムは、配信内容を読めます。
 - HTML ファイルを登録すると、そのフォルダ以下も配信されます（未コミットのファイルを含む）。秘密情報や個人情報がある場所は登録しないでください。
-- HTML ファイルはサンドボックスで表示しますが、その中のスクリプトは実行されます。ブラウザで実行してよいファイルだけを開いてください。
+- `.project-team/` 内のもの（エージェントが書いたものを含む）も含め、HTML ファイルはサンドボックスで表示しますが、その中のスクリプトは実行され、外部と通信できます。ブラウザで実行してよいファイルだけを開いてください。
 
 ## ライセンス
 
