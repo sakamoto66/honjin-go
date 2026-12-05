@@ -37,7 +37,7 @@ There is no limit on the number of groups. When missions that change the same fi
    ```bash
    pt group-create abc --mission "Improve the sign-in screen" \
      --goal "… (how to verify)" --goal "…" --task-file <path> \
-     [--base <start point>] [--no-worktree] [--type claude-code|antigravity|opencode] [--model <id>]
+     [--base <start point>] [--no-worktree] [--type claude-code|antigravity|opencode|<added>] [--model <id>]
    ```
    Use `--no-worktree` for a mission that changes no code. Choose the leader's model by the difficulty of the mission.
 

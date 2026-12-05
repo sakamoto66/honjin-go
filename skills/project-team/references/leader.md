@@ -23,7 +23,7 @@ Layout: the leader is at the top of the space, workers below (three columns; fro
 ## Starting and releasing workers
 
 ```bash
-pt worker <g> <role> --task-file <path> [--worktree] [--type claude-code|antigravity|opencode] [--model <id>]
+pt worker <g> <role> --task-file <path> [--worktree] [--type claude-code|antigravity|opencode|<added>] [--model <id>]
 pt release <g> <role>
 ```
 

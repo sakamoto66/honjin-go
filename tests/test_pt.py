@@ -60,8 +60,8 @@ class CallerType(unittest.TestCase):
         self.assertEqual(self.detect({}, "python3", "bash"), "claude-code")
 
 
-class LaunchedType(unittest.TestCase):
-    """Under an OpenCode parent, what is spawned or joined is what is recorded."""
+class Launch(unittest.TestCase):
+    """pt commands with herdr and agmsg faked."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -109,6 +109,10 @@ class LaunchedType(unittest.TestCase):
         members = pt.load_group(self.root, "abc")["members"]
         self.assertEqual({n: m["type"] for n, m in members.items()}, dict(self.spawned))
 
+
+class LaunchedType(Launch):
+    """Under an OpenCode parent, what is spawned or joined is what is recorded."""
+
     def test_default_is_opencode(self):
         self.check_group_and_worker("opencode")
 
@@ -139,6 +143,36 @@ class LaunchedType(unittest.TestCase):
                         {"pane_id": "d"} if label.endswith(":dashboard") else None)):
                     self.pt("pmo", *options)
                 self.assertEqual(self.spawned, [("pmo", expected)])
+
+
+class OtherType(Launch):
+    """Types outside TYPES are started only when agmsg has a definition for them."""
+
+    known = False
+
+    def fake_run(self, cmd, **kwargs):
+        done = super().fake_run(cmd, **kwargs)
+        if str(cmd[0]) == "bash" and not self.known:
+            done.returncode = 1
+        return done
+
+    def test_defined_by_agmsg(self):
+        self.known = True
+        self.check_group_and_worker("pi", "--type", "pi")
+
+    def test_without_definition_nothing_is_created(self):
+        for argv in (
+            ("init",),
+            ("pmo",),
+            ("group-create", "abc", "--mission", "m", "--goal", "g", "--task-file", str(self.task)),
+        ):
+            for name in ("pi", "../x"):
+                with self.subTest(command=argv[0], type=name), self.assertRaises(SystemExit):
+                    self.pt(*argv, "--type", name)
+        self.assertEqual(self.spawned, [])
+        self.assertFalse(pt.group_path(self.root, "abc").exists())
+        self.assertFalse((self.root / ".project-team").exists())
+        self.assertFalse([c for c in self.commands if c[0] != "bash"])
 
 
 class UnsavedWork(unittest.TestCase):

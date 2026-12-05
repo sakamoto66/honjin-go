@@ -58,7 +58,7 @@ Linux（WSL2）上の herdr 0.9.5 と agmsg 1.9.5 で使ってきました。mac
 5. 仕様の質問が待っていると `pm` が知らせたら、leader の pane で答えます。権限の確認画面には、表示された pane で自分で答えます。
 6. 結果と pull request を確認し、自分でマージします。
 
-エージェントは、起動元と同じ CLI で起動します。`init`、`pmo`、`group-create`、`worker` の `--type claude-code|antigravity|opencode` で別の CLI を選べます。`PT_AGENT_TYPE` は自動判定を上書きします。`--type` はどちらよりも優先されます。
+エージェントは、起動元と同じ CLI で起動します。`init`、`pmo`、`group-create`、`worker` の `--type claude-code|antigravity|opencode` で別の CLI を選べます（agmsg が起動できる他の type も指定できますが、このスキルでは未確認です）。`PT_AGENT_TYPE` は自動判定を上書きします。`--type` はどちらよりも優先されます。agmsg が知らない CLI の場合、`pt.py` は何も起動せず、[追加手順](skills/project-team/references/add-cli.md)を案内します。エージェントがその CLI のヘルプから定義の下書きを作り、あなたが承認した場合だけ組み込みます。
 
 返信、報告、仕様書はあなたの言語で書かれます。
 

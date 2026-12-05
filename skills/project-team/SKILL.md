@@ -17,7 +17,7 @@ argument-hint: "pm | pmo | <group>-leader | <group>-wk-<role>"
 
 `<g>` is the group name (three lowercase letters, not `pmo`, never reused). One group has one mission and uses one herdr space.
 
-Take your role from the argument or from your agmsg name. With neither, a session asked directly by the user is `pm`. **You only need to read this file and the procedure for your own role.**
+Take your role from the argument or from your agmsg name. With neither, a session asked directly by the user is `pm`. **You only need to read this file and the procedure for your own role.** When `pt` cannot start a type, also read `references/add-cli.md`.
 
 ## Language
 

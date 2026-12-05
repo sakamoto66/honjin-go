@@ -58,7 +58,7 @@ It has been used with herdr 0.9.5 and agmsg 1.9.5 on Linux (WSL2). It has not be
 5. Answer spec questions in the leader's pane when `pm` tells you one is waiting. Answer permission prompts yourself, in the pane where they appear.
 6. Review the result and the pull request, and merge it yourself.
 
-Agents start in the same CLI as the one that starts them. `--type claude-code|antigravity|opencode` on `init`, `pmo`, `group-create` and `worker` chooses another, and `PT_AGENT_TYPE` overrides the detection; `--type` wins over both.
+Agents start in the same CLI as the one that starts them. `--type claude-code|antigravity|opencode` on `init`, `pmo`, `group-create` and `worker` chooses another (also any other type agmsg can start; those are not verified with this skill), and `PT_AGENT_TYPE` overrides the detection; `--type` wins over both. For a CLI agmsg does not know, `pt.py` starts nothing and points to [the procedure](skills/project-team/references/add-cli.md): an agent drafts a definition from the CLI's help, and it is installed only after you approve it.
 
 Replies, reports and spec documents are written in your language.
 
