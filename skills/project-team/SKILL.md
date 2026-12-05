@@ -36,7 +36,7 @@ Write messages, reports, spec documents and replies to the user in the user's la
 
 ### Project root and pane working directory
 
-The first `pt init`, run from the project/team root, establishes that root and the agmsg team identity. The project/team root is separate from each pane's current working directory: later panes may work in another directory without changing the existing team or requiring another PM pane. Keep team records in `<team-root>/.project-team/`, not under a pane's working directory. For example, with team/root `browser-use` and a pane working in `project-team`, records belong in `browser-use/.project-team/`, not `project-team/.project-team/`.
+Run the first `pt init` from the project/team root; it establishes that root and the agmsg team identity. The project/team root is separate from each pane's current working directory: later panes may work in another directory without changing the existing team or requiring another PM pane. However, each `pt` command resolves the root from its current working directory. Run `pt` management commands from the established root, and do not run `pt init` from a pane's different working directory. Keep team records in `<team-root>/.project-team/`, not under a pane's working directory. For example, with team/root `browser-use` and a pane working in `project-team`, records belong in `browser-use/.project-team/`, not `project-team/.project-team/`.
 
 ## Communication
 
@@ -48,7 +48,7 @@ worker ⇔ worker of the same group
 user ⇔ leader (spec questions only, directly in the leader's pane)
 ```
 
-- Communicate only with agmsg's `send.sh`. Do not use `SendMessage`, `send_message` or `swarm`.
+- Use agmsg's `send.sh` for team messages and as the canonical record. Before using a Herdr direct message to wake someone, check that person's agmsg delivery status. Only when the status explicitly says the notification route is unsupported or unavailable, send a brief Herdr wake-up such as “Please check your agmsg inbox.” Send all requests, details, and decisions through agmsg `send.sh`, not Herdr. A slow or missing reply alone is not a reason to use Herdr. Do not use `SendMessage`, `send_message` or `swarm`.
 - Pass the body through standard input or a file, not as an argument.
   ```bash
   ~/.agents/skills/agmsg/scripts/send.sh <team> <you> <to> --body - <<'EOF'
