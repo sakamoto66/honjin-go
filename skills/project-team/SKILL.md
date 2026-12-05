@@ -1,6 +1,6 @@
 ---
 name: project-team
-description: Run requests with a pm, a pmo and multiple groups (a leader and workers) using herdr panes and agmsg. Works in any project, with Claude Code and Antigravity (agy). Use when asked to work with project-team, to act as pm, to create a group, or to act as pmo, leader or worker.
+description: Run requests with a pm, a pmo and multiple groups (a leader and workers) using herdr panes and agmsg. Works in any project, with Claude Code, Antigravity (agy) and OpenCode. Use when asked to work with project-team, to act as pm, to create a group, or to act as pmo, leader or worker.
 argument-hint: "pm | pmo | <group>-leader | <group>-wk-<role>"
 ---
 
@@ -17,7 +17,7 @@ argument-hint: "pm | pmo | <group>-leader | <group>-wk-<role>"
 
 `<g>` is the group name (three lowercase letters, not `pmo`, never reused). One group has one mission and uses one herdr space.
 
-Take your role from the argument or from your agmsg name. With neither, a session asked directly by the user is `pm`. **You only need to read this file and the procedure for your own role.**
+Take your role from the argument or from your agmsg name. With neither, a session asked directly by the user is `pm`. **You only need to read this file and the procedure for your own role.** When `pt` cannot start a type, also read `references/add-cli.md`.
 
 ## Language
 

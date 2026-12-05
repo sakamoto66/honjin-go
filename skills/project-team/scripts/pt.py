@@ -29,13 +29,13 @@ WT_HOME = Path(os.environ.get("PT_WT_HOME") or HOME / ".project-team-wt")
 SCRIPT = Path(__file__).resolve()
 SKILL_DIR = SCRIPT.parent.parent
 
-TYPES = ("claude-code", "antigravity")
+TYPES = ("claude-code", "antigravity", "opencode")
 GROUP_STATES = ("planning", "working", "review", "waiting_user", "done", "aborted", "closed")
 FINISHED = ("done", "aborted", "closed")
 ROW_WIDTH = 3
 STALL_SECONDS = 600
 # Files agmsg itself writes into a project; they do not count as unsaved work.
-AGMSG_FILES = (".claude/settings.local.json", ".agent/")
+AGMSG_FILES = (".claude/settings.local.json", ".agent/", ".opencode/rules/agmsg.md")
 
 
 class Fail(Exception):
@@ -195,10 +195,19 @@ def layout(pane_id):
 def caller_type():
     if os.environ.get("PT_AGENT_TYPE"):
         return os.environ["PT_AGENT_TYPE"]
-    if os.environ.get("ANTIGRAVITY_SOURCE_METADATA"):
-        return "antigravity"
-    if os.environ.get("CLAUDECODE") or os.environ.get("CLAUDE_CODE_SESSION_ID"):
-        return "claude-code"
+    marked = [
+        agent_type
+        for agent_type, names in (
+            ("antigravity", ("ANTIGRAVITY_SOURCE_METADATA",)),
+            ("claude-code", ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID")),
+            ("opencode", ("OPENCODE",)),
+        )
+        if any(os.environ.get(n) for n in names)
+    ]
+    if len(marked) == 1:
+        return marked[0]
+    # No marker, or several: a CLI started from another CLI inherits its variables,
+    # so the nearest parent process decides.
     pid = os.getpid()
     for _ in range(10):
         out = run(["ps", "-o", "ppid=,comm=", "-p", pid], check=False).stdout.split(None, 1)
@@ -209,10 +218,38 @@ def caller_type():
             return "antigravity"
         if comm.startswith("claude"):
             return "claude-code"
+        if comm.startswith("opencode"):
+            return "opencode"
         pid = int(out[0])
         if pid <= 1:
             break
-    return "claude-code"
+    return marked[0] if marked else "claude-code"
+
+
+# True when agmsg has a definition it can spawn: a built-in type or a trusted plugin.
+SPAWNABLE_CHECK = (
+    '. "$1/lib/type-registry.sh"; agmsg_is_known_type "$2" && '
+    '{ [ "$(agmsg_type_get "$2" spawnable)" = yes ] || [ -n "$(agmsg_type_get "$2" spawn)" ]; }'
+)
+
+
+def launch_type(requested):
+    """The type to launch: --type, else the caller's. Fails before anything is created."""
+    agent_type = requested or caller_type()
+    if agent_type in TYPES:
+        return agent_type
+    # The name becomes a directory name inside agmsg.
+    valid = re.fullmatch(r"[a-z0-9][a-z0-9-]*", agent_type)
+    p = run(["bash", "-c", SPAWNABLE_CHECK, "bash", AGMSG, agent_type], check=False) if valid else None
+    if p is None or p.returncode != 0:
+        detail = p.stderr.strip() if p else ""
+        raise Fail(
+            f"agmsg has no definition that can start {agent_type!r}. Nothing was started.\n"
+            f"To add it from the CLI's help, follow {SKILL_DIR / 'references' / 'add-cli.md'}"
+            + (f"\n{detail}" if detail else "")
+        )
+    print(f"warning: {agent_type} is not verified with project-team", file=sys.stderr)
+    return agent_type
 
 
 def trust_antigravity(root, project):
@@ -310,6 +347,7 @@ def methods_hints(root):
 def cmd_init(args):
     # Before anything is created, and with everything that is missing listed at once.
     require_all()
+    agent_type = launch_type(args.type)
     root = project_root()
     team = team_name(root)
     (data_dir(root) / "pmo" / "groups").mkdir(parents=True, exist_ok=True)
@@ -322,7 +360,6 @@ def cmd_init(args):
         if ".project-team/" not in text.splitlines():
             exclude.parent.mkdir(parents=True, exist_ok=True)
             exclude.write_text(text.rstrip("\n") + ("\n" if text else "") + ".project-team/\n")
-    agent_type = args.type or caller_type()
     run([AGMSG / "join.sh", team, "pm", agent_type, root])
     ensure_delivery(agent_type, root)
     herdr("pane", "rename", os.environ["HERDR_PANE_ID"], f"{team}:pm")
@@ -369,7 +406,7 @@ def cmd_pmo(args):
     pmo = labeled(f"{team}:pmo")
     if not pmo:
         spawn(
-            root, "pmo", args.type or caller_type(), root, pm["pane_id"], "h", args.model,
+            root, "pmo", launch_type(args.type), root, pm["pane_id"], "h", args.model,
             boot_prompt(root, "pmo", "pmo", read_task(args.task_file)),
         )
         pmo = labeled(f"{team}:pmo")
@@ -414,6 +451,7 @@ def cmd_group_create(args):
     task = read_task(args.task_file)
     if not task:
         raise Fail("the request in --task-file is empty")
+    agent_type = launch_type(args.type)
     state = {
         "group": g, "mission": args.mission, "status": "planning", "created": now(),
         "goals": [{"text": t, "done": False} for t in args.goal],
@@ -424,7 +462,6 @@ def cmd_group_create(args):
         branch = f"pt/{g}/main"
         state["workdir"] = str(make_worktree(root, f"{g}/main", branch, args.base))
         state["branch"] = branch
-    agent_type = args.type or caller_type()
     workdir = Path(state["workdir"])
     ws = herdr("workspace", "create", "--label", f"{g}: {args.mission}"[:60], "--cwd", str(workdir),
                "--no-focus")
@@ -525,6 +562,7 @@ def cmd_worker(args):
     task = read_task(args.task_file)
     if not task:
         raise Fail("the request in --task-file is empty")
+    agent_type = launch_type(args.type)
     workdir = Path(state["workdir"])
     extra = f"group={g}\n"
     if args.worktree:
@@ -533,7 +571,6 @@ def cmd_worker(args):
         branch = f"pt/{g}/{args.role}"
         workdir = make_worktree(root, f"{g}/{args.role}", branch, state["branch"])
         extra += f"branch={branch} (merge into {state['branch']})\n"
-    agent_type = args.type or caller_type()
     anchor, split = worker_anchor(root, g, state)
     spawn(root, name, agent_type, workdir, anchor, split, args.model,
           boot_prompt(root, name, "worker", extra + task))
@@ -1282,12 +1319,14 @@ def main():
         p.set_defaults(func=func)
         return p
 
+    type_help = f"{', '.join(TYPES)} or another type agmsg defines (default: the caller's CLI)"
+
     def launch_options(p):
-        p.add_argument("--type", choices=TYPES, help="default: the same CLI as the caller")
+        p.add_argument("--type", help=type_help)
         p.add_argument("--model", help="model ID for the launched CLI")
 
     p = add("init", cmd_init, "pm: prepare the project")
-    p.add_argument("--type", choices=TYPES)
+    p.add_argument("--type", help=type_help)
     p = add("pmo", cmd_pmo, "pm: place pmo and the dashboard")
     launch_options(p)
     p.add_argument("--task-file")
