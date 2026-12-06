@@ -1,4 +1,4 @@
-"""Agent type selection in pt.py. Runs without herdr or agmsg."""
+"""Agent type selection and herdr messaging in pt.py. Runs without herdr."""
 
 import contextlib
 import importlib.util
@@ -62,7 +62,7 @@ class CallerType(unittest.TestCase):
 
 
 class Launch(unittest.TestCase):
-    """pt commands with herdr and agmsg faked."""
+    """pt commands with herdr faked."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -79,7 +79,6 @@ class Launch(unittest.TestCase):
             mock.patch.object(pt, "require_all"),
             mock.patch.object(pt, "require_herdr"),
             mock.patch.object(pt, "is_git", return_value=False),
-            mock.patch.object(pt, "ensure_delivery"),
             mock.patch.object(pt, "herdr", side_effect=self.fake_herdr),
             mock.patch.object(pt, "run", side_effect=self.fake_run),
             mock.patch.object(pt, "spawn", side_effect=self.fake_spawn),
@@ -163,8 +162,7 @@ class LaunchedType(Launch):
                 self.spawned.clear()
                 self.created_panes.clear()
                 self.pt("init", *options)
-                join = next(c for c in self.commands if c[0].endswith("join.sh"))
-                self.assertEqual(join[2:4], ["pm", expected])
+                self.assertIn(f"{pt.team_name(self.root)}:pm", self.created_panes)
                 self.pt("pmo", *options)
                 self.assertEqual(self.spawned, [("pmo", expected)])
 
@@ -204,41 +202,46 @@ class OpenCodeModel(Launch):
             "abc-leader": "", "abc-wk-impl": "",
         })
 
-    def test_spawn_omits_model_flag_for_opencode(self):
+    def run_spawn(self, agent_type, model):
         commands = []
+
+        def fake_herdr(*args):
+            if args[:2] == ("pane", "split"):
+                return {"pane": {"pane_id": "p9", "cwd": str(self.root)}}
+            return {}
 
         def fake_run(cmd, **kwargs):
             commands.append([str(part) for part in cmd])
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
-        with mock.patch.object(pt, "ensure_delivery"), mock.patch.object(
+        with mock.patch.object(pt, "herdr", side_effect=fake_herdr), mock.patch.object(
             pt, "run", side_effect=fake_run
         ):
             spawn_impl(
-                self.root, "abc-leader", "opencode", self.root, "p0", "v",
-                "opencode-go/gpt-6-luna", "boot",
+                self.root, "abc-leader", agent_type, self.root, "p0", "v",
+                model, "boot",
             )
+        return commands
 
-        self.assertEqual(len(commands), 1)
-        self.assertNotIn("--model", commands[0])
+    def test_spawn_omits_model_flag_for_opencode(self):
+        commands = self.run_spawn("opencode", "opencode-go/gpt-6-luna")
+        start = next(c for c in commands if c[:3] == ["herdr", "agent", "start"])
+        self.assertNotIn("--model", start)
 
     def test_spawn_keeps_model_flag_for_other_clis(self):
-        commands = []
+        commands = self.run_spawn("claude-code", "claude-sonnet")
+        start = next(c for c in commands if c[:3] == ["herdr", "agent", "start"])
+        self.assertIn("--model", start)
+        self.assertIn("claude-sonnet", start)
+        # --pane is a herdr option; the model flag is passed through to the CLI after --.
+        self.assertLess(start.index("--pane"), start.index("--"))
+        self.assertLess(start.index("--"), start.index("--model"))
 
-        def fake_run(cmd, **kwargs):
-            commands.append([str(part) for part in cmd])
-            return subprocess.CompletedProcess(cmd, 0, "", "")
-
-        with mock.patch.object(pt, "ensure_delivery"), mock.patch.object(
-            pt, "run", side_effect=fake_run
-        ):
-            spawn_impl(
-                self.root, "abc-leader", "claude-code", self.root, "p0", "v",
-                "claude-sonnet", "boot",
-            )
-
-        self.assertIn("--model", commands[0])
-        self.assertIn("claude-sonnet", commands[0])
+    def test_spawn_sends_the_boot_prompt_through_herdr(self):
+        commands = self.run_spawn("opencode", None)
+        prompt = next(c for c in commands if c[:3] == ["herdr", "agent", "prompt"])
+        self.assertEqual(prompt[3], "p9")
+        self.assertEqual(prompt[4], "boot")
 
 
 class PaneRoles(unittest.TestCase):
@@ -247,13 +250,17 @@ class PaneRoles(unittest.TestCase):
         with mock.patch.object(pt, "git", return_value=git_dir):
             self.assertEqual(pt.project_root_at("/workspace/project/.project-team-wt/abc/main"), Path("/workspace/project"))
 
-    def test_role_labels_match_agmsg_member_names(self):
+    def test_role_labels_match_member_names(self):
         self.assertEqual(pt.role_label("team", "pm"), "team:pm")
         self.assertEqual(pt.role_label("team", "leader", "abc"), "team:abc-leader")
         self.assertEqual(pt.role_label("team", "wk-impl", "abc"), "team:abc-wk-impl")
         self.assertEqual(pt.group_member_label("team", "abc", "abc-leader"), "team:abc-leader")
         self.assertEqual(pt.group_member_label("team", "abc", "abc-wk-impl"), "team:abc-wk-impl")
         self.assertIsNone(pt.group_member_label("team", "abc", "other-leader"))
+        self.assertEqual(pt.member_label("team", "pm"), "team:pm")
+        self.assertEqual(pt.member_label("team", "abc-leader"), "team:abc-leader")
+        self.assertEqual(pt.member_label("team", "abc-wk-impl"), "team:abc-wk-impl")
+        self.assertIsNone(pt.member_label("team", "other"))
 
     def test_lookup_is_exact(self):
         pane_list = [
@@ -312,30 +319,23 @@ class PaneRoles(unittest.TestCase):
                         pass
 
 
-class OtherType(Launch):
-    """Types outside TYPES are started only when agmsg has a definition for them."""
+class OtherKind(Launch):
+    """Types outside TYPES are started only when herdr lists the kind."""
 
-    known = False
+    def test_defined_by_herdr(self):
+        with mock.patch.object(pt, "herdr_kind_list", return_value={"pi"}):
+            self.check_group_and_worker("pi", "--type", "pi")
 
-    def fake_run(self, cmd, **kwargs):
-        done = super().fake_run(cmd, **kwargs)
-        if str(cmd[0]) == "bash" and not self.known:
-            done.returncode = 1
-        return done
-
-    def test_defined_by_agmsg(self):
-        self.known = True
-        self.check_group_and_worker("pi", "--type", "pi")
-
-    def test_without_definition_nothing_is_created(self):
-        for argv in (
-            ("init",),
-            ("pmo",),
-            ("group-create", "abc", "--mission", "m", "--goal", "g", "--task-file", str(self.task)),
-        ):
-            for name in ("pi", "../x"):
-                with self.subTest(command=argv[0], type=name), self.assertRaises(SystemExit):
-                    self.pt(*argv, "--type", name)
+    def test_without_kind_nothing_is_created(self):
+        with mock.patch.object(pt, "herdr_kind_list", return_value={"pi"}):
+            for argv in (
+                ("init",),
+                ("pmo",),
+                ("group-create", "abc", "--mission", "m", "--goal", "g", "--task-file", str(self.task)),
+            ):
+                for name in ("unknown", "../x"):
+                    with self.subTest(command=argv[0], type=name), self.assertRaises(SystemExit):
+                        self.pt(*argv, "--type", name)
         self.assertEqual(self.spawned, [])
         self.assertFalse(pt.group_path(self.root, "abc").exists())
         self.assertFalse((self.root / ".project-team").exists())
@@ -343,7 +343,7 @@ class OtherType(Launch):
 
 
 class UnsavedWork(unittest.TestCase):
-    def test_agmsg_opencode_rule_is_not_unsaved_work(self):
+    def test_untracked_files_count_as_unsaved_work(self):
         state = {"members": {"abc-leader": {"dir": str(SCRIPT.parent)}}}
 
         def dirty(status):
@@ -351,8 +351,43 @@ class UnsavedWork(unittest.TestCase):
                     pt, "git", return_value=subprocess.CompletedProcess([], 0, status, "")):
                 return pt.dirty_dirs(state)
 
-        self.assertEqual(dirty("?? .opencode/rules/agmsg.md\n"), [])
-        self.assertTrue(dirty("?? .opencode/rules/mine.md\n"))
+        self.assertEqual(dirty(""), [])
+        self.assertEqual(dirty("?? any-file.md\n"), [str(SCRIPT.parent)])
+
+
+class Messaging(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_send_message_uses_herdr_agent_prompt(self):
+        pane = {"pane_id": "p9", "label": "team:abc-leader", "cwd": str(self.root)}
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append([str(part) for part in cmd])
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(pt, "labeled", return_value=pane), mock.patch.object(
+            pt, "run", side_effect=fake_run
+        ):
+            pt.send_message(self.root, "abc-leader", "body", "pm")
+
+        self.assertEqual(calls, [["herdr", "agent", "prompt", "p9", "from: pm\nbody"]])
+
+    def test_send_message_fails_without_a_pane(self):
+        with mock.patch.object(pt, "labeled", return_value=None), self.assertRaisesRegex(
+            pt.Fail, "there is no abc-leader pane"
+        ):
+            pt.send_message(self.root, "abc-leader", "body", "pm")
+
+    def test_sender_name_comes_from_the_pane_label(self):
+        pane = {"pane": {"pane_id": "p9", "label": f"{pt.team_name(self.root)}:abc-wk-impl"}}
+        with mock.patch.dict(os.environ, {"HERDR_PANE_ID": "p9"}), mock.patch.object(
+            pt, "herdr", return_value=pane
+        ):
+            self.assertEqual(pt.sender_name(self.root), "abc-wk-impl")
 
 
 if __name__ == "__main__":

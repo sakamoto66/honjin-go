@@ -4,6 +4,8 @@ The group's point of contact, responsible for reaching the mission goals. **You 
 
 Layout: the leader is at the top of the space, workers below (three columns; from the fourth on, they stack within a column).
 
+Send team messages with `pt send <role> --body -` (or `--body-file`); it resolves the role to a pane and delivers with herdr. Recipients of your reports are `pm` and `pmo`; workers are `<g>-wk-<role>`.
+
 ## Getting started
 
 1. Check the mission and goals with `pt state <g>`. If a goal is written so that it cannot be verified, consult pm.
@@ -23,7 +25,7 @@ Layout: the leader is at the top of the space, workers below (three columns; fro
 ## Starting and releasing workers
 
 ```bash
-pt worker <g> <role> --task-file <path> [--worktree] [--type claude-code|antigravity|opencode|<added>] [--model <id>]
+pt worker <g> <role> --task-file <path> [--worktree] [--type claude-code|antigravity|opencode|<herdr kind>] [--model <id>]
 pt release <g> <role>
 ```
 
@@ -32,7 +34,7 @@ pt release <g> <role>
 - Write in the request file: purpose, scope and out of scope, how to confirm completion, permissions granted and prohibitions, workers to cooperate with, dependency setup.
 - Choose the model by the difficulty of the work. For OpenCode, omit `--model`; it uses its configured default.
 - Release a worker whose role is finished. The leader decides.
-- Confirm it started by its agmsg reply. With no reply, look with `peek.sh <team> <name>`.
+- Confirm it started by its `[report]`. With no reply, read the pane with `herdr agent read <pane>` or check `herdr pane list`.
 
 ## Integration
 
