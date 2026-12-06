@@ -4,8 +4,8 @@ The user's point of contact. Decides on and carries out creating, continuing and
 
 ## Getting started
 
-1. From the project/team root, run `pt init` and do `actas pm` in agmsg for the team it prints (`/agmsg actas pm` in Claude Code, `$agmsg actas pm` in agy and OpenCode). `pt init` first checks the requirements. If it stops with `missing requirements:`, show the user the whole list and stop; do not install anything without being asked. Pass on its `warning:` lines.
-2. If `.project-team/pmo/state.md` and `pmo/groups/*.json` exist, resume from them. Do not trust the records as they are: compare them with the actual state using `pt dashboard` and agmsg's `history.sh <team>`. For a group with members that have no pane, tell the user and decide whether to recreate or close it.
+1. From the project/team root, run `pt init`. `pt init` first checks the requirements. If it stops with `missing requirements:`, show the user the whole list and stop; do not install anything without being asked. Pass on its `warning:` lines. It labels the current pane `<team>:pm`.
+2. If `.project-team/pmo/state.md` and `pmo/groups/*.json` exist, resume from them. Do not trust the records as they are: compare them with the actual state using `pt dashboard`, `herdr pane list` and `herdr agent read`. For a group with members that have no pane, tell the user and decide whether to recreate or close it.
 3. Place pmo and the dashboard with `pt pmo`. For CLIs that support a model flag, give pmo a light model with `--model` (omit it if you do not know a valid ID). OpenCode does not receive `--model`; it uses its configured default. Project panes use labels `<team>:pm`, `<team>:pmo`, and `<team>:dashboard`; group roles use `<team>:<group>-leader` and `<team>:<group>-wk-<role>`. `pt` matches labels exactly, rejects duplicates, and checks that the pane belongs to this project root before using it.
 4. When `pt init` prints a `methods:` line, read the project's `AGENTS.md` / `CLAUDE.md` (and the files they reference) and judge from the content **whether there are rules for each of investigation, implementation, testing and review**. Do not judge by headings or keywords.
    - A rule "exists" when how to do it in this project (steps, commands, what to check, conditions to keep) is written directly or in an existing file that the instruction files reference. Documents they do not reference do not count. If only partly covered, say "partial" and name what is missing.
@@ -14,7 +14,7 @@ The user's point of contact. Decides on and carries out creating, continuing and
    - If they are to be set up, give the work to a group (draft and PR).
    - If the user says it is not needed, create `.project-team/pmo/methods-hint-off` and do not check again.
 
-`pt init` establishes the project/team root and agmsg team identity. Keep that root separate from a pane's current working directory: a later pane may work in another directory without changing the existing team or requiring another PM pane. In normal use, each `pt` command resolves its root from its current working directory, so run `pt` management commands from the established root; do not run `pt init` from a pane's different working directory. For example, if the team/root is `browser-use` and a pane's working directory is `project-team`, put team records in `browser-use/.project-team/`, not `project-team/.project-team/`.
+`pt init` establishes the project/team root and team name. Keep that root separate from a pane's current working directory: a later pane may work in another directory without changing the existing team or requiring another PM pane. In normal use, each `pt` command resolves its root from its current working directory, so run `pt` management commands from the established root; do not run `pt init` from a pane's different working directory. For example, if the team/root is `browser-use` and a pane's working directory is `project-team`, put team records in `browser-use/.project-team/`, not `project-team/.project-team/`.
 
 Layout: pm on the left, pmo at the top right, the dashboard at the bottom right. The dashboard also starts the Report UI and shows its URL (see SKILL.md); tell the user they can press `o` in the dashboard pane to open it.
 
@@ -39,17 +39,17 @@ There is no limit on the number of groups. When missions that change the same fi
    ```bash
    pt group-create abc --mission "Improve the sign-in screen" \
      --goal "… (how to verify)" --goal "…" --task-file <path> \
-     [--base <start point>] [--no-worktree] [--type claude-code|antigravity|opencode|<added>] [--model <id>]
+     [--base <start point>] [--no-worktree] [--type claude-code|antigravity|opencode|<herdr kind>] [--model <id>]
    ```
     Use `--no-worktree` for a mission that changes no code. Choose the leader's model by the difficulty of the mission; for OpenCode, omit `--model` and use its configured default.
 
 ## While running
 
-- Use agmsg `send.sh` for team communication and as the canonical record. Before using a Herdr direct message to wake someone, inspect the target member's registration for the relevant type and project with `~/.agents/skills/agmsg/scripts/team.sh <team>`. Only if that registration explicitly reports the notification route as `unsupported` or `unavailable`, send a short Herdr wake-up such as “Please check your agmsg inbox.” An `off` or unknown state, no destination recorded, or a slow or missing reply is not such a report and does not justify a Herdr wake-up. Requests, details, and decisions must always be recorded and sent through agmsg `send.sh`, not Herdr.
+- Send team messages with `pt send`. It resolves the role to the project's pane label, checks the project root, and delivers the text with `herdr agent prompt`; the message itself is the prompt. Keep requests, details, and decisions in those messages and in the records (reports, `pt state`, `state.md`). Do not use a host-agent messaging tool (`SendMessage`, `send_message`, `swarm`) or a separate wake-up.
 - Answer a leader's question yourself when it is within the request. pm does not decide additions or changes to user-visible behaviour either. For anything that needs permission, ask the user with the situation, options, recommendation and what can proceed without waiting, and return the answer verbatim.
 - The leader discusses the spec directly with the user. When the leader tells you, tell the user which space is waiting for an answer.
 - While the user is being asked, the leader has set `--waiting-user`. The leader clears it after the answer is returned.
-- On an `[auto-monitor]` notice, check with `pt dashboard` and `~/.agents/skills/agmsg/scripts/peek.sh <team> <name>`. If it is stopped at a permission prompt or a question, tell the user which pane in which space.
+- On an `[auto-monitor]` notice, check with `pt dashboard` and `herdr agent read` (or `herdr pane list` for the pane status). If it is stopped at a permission prompt or a question, tell the user which pane in which space.
 - If you learn that a PR addressing an issue was closed without merging, tell pmo.
 - If pmo reports that the GitHub issue of a closed issue remains, tell the user. Closing it on GitHub is an external change, so only on the user's instruction.
 
@@ -76,6 +76,6 @@ pt artifact remove <number>
 1. Read the leader's report and check the evidence for each goal, what was not verified, and the PR's state. Check the important points yourself. Send it back if something is missing.
 2. Tell the user the result and the decisions needed. The user merges.
 3. pm decides whether to close or continue the group. Close with `pt close <g>` and tell the user. It stops on unfinished or uncommitted work. Use `--force` only after telling the user what is affected and getting approval.
-4. To abort, send the leader an `[abort]`, receive a report of what was and was not done, and close after the state is `aborted`.
+4. To abort, send the leader an `[abort]` with `pt send <g>-leader`, receive a report of what was and was not done, and close after the state is `aborted`.
 
 Worktrees and branches remain after closing. Delete them only when the user asks.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""project-team operations: agmsg team, herdr layout, group state, dashboard.
+"""project-team operations: herdr layout and messages, group state, dashboard.
 
-Run `pt.py <command> -h` for options. Needs herdr, agmsg, git and python 3.9+; `init` checks them.
+Run `pt.py <command> -h` for options. Needs herdr, git and python 3.9+; `init` checks them.
 """
 
 import argparse
@@ -24,18 +24,17 @@ from datetime import datetime
 from pathlib import Path
 
 HOME = Path.home()
-AGMSG = Path(os.environ.get("PT_AGMSG_DIR") or HOME / ".agents/skills/agmsg/scripts")
 WT_HOME = Path(os.environ.get("PT_WT_HOME") or HOME / ".project-team-wt")
 SCRIPT = Path(__file__).resolve()
 SKILL_DIR = SCRIPT.parent.parent
 
 TYPES = ("claude-code", "antigravity", "opencode")
+# project-team type -> kind accepted by `herdr agent start`.
+HERRDR_KINDS = {"claude-code": "claude", "antigravity": "agy", "opencode": "opencode"}
 GROUP_STATES = ("planning", "working", "review", "waiting_user", "done", "aborted", "closed")
 FINISHED = ("done", "aborted", "closed")
 ROW_WIDTH = 3
 STALL_SECONDS = 600
-# Files agmsg itself writes into a project; they do not count as unsaved work.
-AGMSG_FILES = (".claude/settings.local.json", ".agent/", ".opencode/rules/agmsg.md")
 
 
 class Fail(Exception):
@@ -64,9 +63,6 @@ def require_herdr():
 # ---------- requirements ----------
 
 MIN_PYTHON = (3, 9)
-AGMSG_NEEDED = (
-    "agmsg", "join.sh", "spawn.sh", "despawn.sh", "send.sh", "inbox.sh", "history.sh", "peek.sh", "identities.sh",
-)
 
 
 def check_requirements():
@@ -80,9 +76,6 @@ def check_requirements():
         missing.append("herdr: run this inside a herdr pane (HERDR_ENV=1 is required)")
     elif run(["herdr", "pane", "list"], check=False).returncode != 0:
         missing.append("herdr: `herdr pane list` failed; check that herdr is running")
-    absent = [name for name in AGMSG_NEEDED if not (AGMSG / name).is_file()]
-    if absent:
-        missing.append(f"agmsg: not found in {AGMSG}: {', '.join(absent)} (PT_AGMSG_DIR sets another place)")
     if not shutil.which("git"):
         missing.append("git: the `git` command is not on PATH")
     for command, effect in (
@@ -187,7 +180,7 @@ def panes():
 
 
 def role_label(team, role, group=None):
-    """Herdr-visible name; group role names retain agmsg's team:agent contract."""
+    """Herdr pane label: <team>:<role> or <team>:<group>-<role>."""
     return f"{team}:{group}-{role}" if group else f"{team}:{role}"
 
 
@@ -198,6 +191,14 @@ def group_member_label(team, group, member_name):
     if member_name.startswith(prefix):
         return role_label(team, f"wk-{member_name[len(prefix):]}", group)
     return None
+
+
+def member_label(team, member_name):
+    """Pane label for a member name such as pm, pmo, abc-leader or abc-wk-impl."""
+    if member_name in ("pm", "pmo"):
+        return role_label(team, member_name)
+    match = re.fullmatch(r"([a-z]{3})-(leader|wk-.+)", member_name)
+    return group_member_label(team, match.group(1), member_name) if match else None
 
 
 @contextlib.contextmanager
@@ -302,11 +303,12 @@ def caller_type():
     return marked[0] if marked else "claude-code"
 
 
-# True when agmsg has a definition it can spawn: a built-in type or a trusted plugin.
-SPAWNABLE_CHECK = (
-    '. "$1/lib/type-registry.sh"; agmsg_is_known_type "$2" && '
-    '{ [ "$(agmsg_type_get "$2" spawnable)" = yes ] || [ -n "$(agmsg_type_get "$2" spawn)" ]; }'
-)
+def herdr_kind_list():
+    """Kinds accepted by `herdr agent start`, read from the installed CLI."""
+    p = run(["herdr", "agent"], check=False)
+    text = p.stdout + p.stderr
+    line = next((l for l in text.splitlines() if "kinds:" in l), "")
+    return set(re.findall(r"[a-z0-9]+", line.split("kinds:", 1)[1])) if line else set()
 
 
 def launch_type(requested):
@@ -314,18 +316,14 @@ def launch_type(requested):
     agent_type = requested or caller_type()
     if agent_type in TYPES:
         return agent_type
-    # The name becomes a directory name inside agmsg.
     valid = re.fullmatch(r"[a-z0-9][a-z0-9-]*", agent_type)
-    p = run(["bash", "-c", SPAWNABLE_CHECK, "bash", AGMSG, agent_type], check=False) if valid else None
-    if p is None or p.returncode != 0:
-        detail = p.stderr.strip() if p else ""
-        raise Fail(
-            f"agmsg has no definition that can start {agent_type!r}. Nothing was started.\n"
-            f"To add it from the CLI's help, follow {SKILL_DIR / 'references' / 'add-cli.md'}"
-            + (f"\n{detail}" if detail else "")
-        )
-    print(f"warning: {agent_type} is not verified with project-team", file=sys.stderr)
-    return agent_type
+    if valid and agent_type in herdr_kind_list():
+        print(f"warning: {agent_type} is not verified with project-team", file=sys.stderr)
+        return agent_type
+    raise Fail(
+        f"herdr has no agent kind that can start {agent_type!r}. Nothing was started.\n"
+        f"Use {', '.join(TYPES)}, or another kind listed by `herdr agent`."
+    )
 
 
 def launch_model(agent_type, requested):
@@ -356,40 +354,53 @@ def trust_antigravity(root, project):
     tmp.replace(path)
 
 
-def ensure_delivery(agent_type, project):
-    """Turn on agmsgd delivery for a directory unless it already has it or chose otherwise."""
-    cli = AGMSG / "agmsg"
-    args = ["--type", agent_type, "--project", project]
-    status = run([cli, "delivery", "status", *args], check=False).stdout
-    line = next((l for l in status.splitlines() if l.startswith("this project:")), "")
-    if "this project: agmsgd" in line or "chosen" in line or status.startswith("mode: agmsgd"):
-        return
-    p = run([cli, "delivery", "agmsgd", *args], check=False)
-    if p.returncode != 0:
-        print(
-            f"warning: could not set up agmsg delivery for {project}. "
-            f"Check with `{cli} delivery status {shlex.join(map(str, args))}`",
-            file=sys.stderr,
-        )
+def herdr_agent_name(root, name):
+    """Herdr agent name: [a-z][a-z0-9_-]{0,31}, unique within the project team."""
+    base = re.sub(r"[^a-z0-9_-]+", "-", f"pt-{team_name(root)[-4:]}-{name}".lower()).strip("-_")
+    return (base or "pt-agent")[:32].rstrip("-_")
 
 
 def spawn(root, name, agent_type, project, anchor, split, model, prompt):
+    """Create a pane, start the member's CLI in it and send the boot prompt."""
     team = team_name(root)
+    label = member_label(team, name)
+    if not label:
+        raise Fail(f"{name} is not a valid member role")
     if agent_type == "antigravity":
         trust_antigravity(root, project)
-    ensure_delivery(agent_type, project)
-    cmd = [AGMSG / "spawn.sh", agent_type, name, "--team", team, "--project", project]
-    cmd += ["--terminal-driver", "herdr", "--split", split, "--no-wait"]
+    direction = "down" if split == "v" else "right"
+    agent_name = herdr_agent_name(root, name)
+    args = []
     if model and agent_type != "opencode":
-        cmd += ["--model", model]
-    cmd += ["--boot-prompt", prompt]
-    env = dict(os.environ, HERDR_PANE_ID=anchor, HERDR_ENV="1")
-    env.pop("TMUX", None)
-    p = run(cmd, check=False, env=env)
-    sys.stderr.write(p.stderr)
-    sys.stdout.write(p.stdout)
-    if p.returncode != 0:
-        raise Fail(f"could not start {name} (spawn.sh exit {p.returncode})")
+        args = ["--", "--model", str(model)]
+    pane_id = None
+    try:
+        pane_id = herdr(
+            "pane", "split", anchor, "--direction", direction, "--no-focus", "--cwd", str(project)
+        )["pane"]["pane_id"]
+        herdr("pane", "rename", pane_id, label)
+        cmd = [
+            "herdr", "agent", "start", agent_name,
+            "--kind", HERRDR_KINDS.get(agent_type, agent_type), "--pane", pane_id, *args,
+        ]
+        p = run(cmd, check=False)
+        sys.stderr.write(p.stderr)
+        sys.stdout.write(p.stdout)
+        if p.returncode != 0:
+            raise Fail(f"could not start {name} (herdr agent start exit {p.returncode})")
+        p = run(["herdr", "agent", "prompt", pane_id, prompt], check=False)
+        sys.stderr.write(p.stderr)
+        sys.stdout.write(p.stdout)
+        if p.returncode != 0:
+            raise Fail(
+                f"started {name}, but could not send the boot prompt "
+                f"(herdr agent prompt exit {p.returncode})"
+            )
+    except Exception:
+        if pane_id:
+            with contextlib.suppress(Fail, json.JSONDecodeError, KeyError, TypeError):
+                herdr("pane", "close", pane_id)
+        raise
 
 
 def boot_prompt(root, name, role, task):
@@ -453,23 +464,11 @@ def cmd_init(args):
             if ".project-team/" not in text.splitlines():
                 exclude.parent.mkdir(parents=True, exist_ok=True)
                 exclude.write_text(text.rstrip("\n") + ("\n" if text else "") + ".project-team/\n")
-        run([AGMSG / "join.sh", team, "pm", agent_type, root])
-        ensure_delivery(agent_type, root)
         herdr("pane", "rename", pane["pane_id"], label)
-    listed = run([AGMSG / "identities.sh", root, agent_type], check=False).stdout
-    clash = sorted(
-        f"{t}:{n}" for t, n in (l.split("\t") for l in listed.splitlines() if "\t" in l)
-        if t != team and n in ("pm", "pmo")
-    )
     print(f"team={team}\nroot={root}\ntype={agent_type}\npt={shlex.quote(str(SCRIPT))}")
-    print(f"next: run agmsg `actas pm` (team {team}) in this session")
+    print("next: place pmo and the dashboard with `pt pmo`")
     for hint in methods_hints(root):
         print(f"methods: {hint} (see references/pm.md)")
-    if clash:
-        print(
-            f"warning: another team of the same project also has {', '.join(clash)}. "
-            "actas takes both seats (it fails if another session is using one). Tell the user"
-        )
 
 
 def pm_pane(root, team):
@@ -721,13 +720,17 @@ def cmd_worker(args):
 
 
 def despawn(root, sender, name, force):
-    cmd = [AGMSG / "despawn.sh", team_name(root), sender, name]
-    if force:
-        cmd.append("--force")
-    p = run(cmd, check=False)
-    sys.stdout.write(p.stdout)
-    sys.stderr.write(p.stderr)
-    return p.returncode == 0 and "needs-force" not in p.stdout + p.stderr
+    """Close the member's pane. Without force, refuse to stop a working or blocked agent."""
+    label = member_label(team_name(root), name)
+    if not label:
+        return False
+    pane = labeled(label, root)
+    if not pane:
+        return True
+    if not force and pane.get("agent_status") in ("working", "blocked"):
+        return False
+    herdr("pane", "close", pane["pane_id"])
+    return True
 
 
 def cmd_release(args):
@@ -755,7 +758,7 @@ def dirty_dirs(state):
         if not Path(d).is_dir() or not is_git(d):
             continue
         lines = git(["status", "--porcelain", "--untracked-files=all"], d).stdout.splitlines()
-        if any(not l[3:].startswith(AGMSG_FILES) for l in lines):
+        if any(l[3:] for l in lines):
             dirty.append(d)
     return dirty
 
@@ -1285,8 +1288,55 @@ def render(rows, alerts, stalled, width, issues=(), ui_line=""):
     return "\n".join(top + [clip(l, width) for l in lines])
 
 
+def sender_name(root):
+    """This pane's member name, taken from its project-team label."""
+    pane_id = os.environ.get("HERDR_PANE_ID")
+    if not pane_id:
+        raise Fail("run this inside a herdr pane (HERDR_PANE_ID is required)")
+    pane = herdr("pane", "get", pane_id)["pane"]
+    label = pane.get("label") or ""
+    prefix = f"{team_name(root)}:"
+    if not label.startswith(prefix):
+        raise Fail(f"this pane is not labeled as a project-team member ({label or 'no label'})")
+    return label[len(prefix):]
+
+
+def send_message(root, to, body, sender=None):
+    """Deliver a message to a member's pane with `herdr agent prompt`."""
+    team = team_name(root)
+    label = member_label(team, to)
+    if not label:
+        raise Fail(f"{to!r} is not a member role")
+    pane = labeled(label, root)
+    if not pane:
+        raise Fail(f"there is no {to} pane ({label}) in this project")
+    text = f"from: {sender}\n{body}" if sender else body
+    p = run(["herdr", "agent", "prompt", pane["pane_id"], text], check=False)
+    if p.returncode != 0:
+        detail = (p.stderr or p.stdout).strip()
+        raise Fail(f"could not send to {to} ({pane['pane_id']}): {detail or f'exit {p.returncode}'}")
+
+
+def cmd_send(args):
+    root = project_root()
+    if args.body_file:
+        try:
+            body = Path(args.body_file).read_text()
+        except OSError as e:
+            raise Fail(f"cannot read {args.body_file}: {e}")
+    elif args.body is None or args.body == "-":
+        body = sys.stdin.read()
+    else:
+        body = args.body
+    if not body.strip():
+        raise Fail("the message body is empty")
+    sender = sender_name(root)
+    send_message(root, args.to, body, sender)
+    print(f"sent to {args.to}")
+
+
 def notify(root, group, text):
-    """Tell the user and wake pm / the leader; an idle agent only reacts to a message."""
+    """Tell the user and prompt pm / the leader; an idle agent only reacts to a message."""
     run(["herdr", "notification", "show", f"project-team [{group}]", "--body", text,
          "--sound", "request"], check=False)
     team = team_name(root)
@@ -1296,8 +1346,12 @@ def notify(root, group, text):
         recipients.append(f"{group}-leader")
     sender = "pmo" if labeled(role_label(team, "pmo"), root) else "pm"
     for to in recipients:
-        if to != sender:
-            run([AGMSG / "send.sh", team, sender, to, "--body", "-"], check=False, stdin=body)
+        if to == sender:
+            continue
+        try:
+            send_message(root, to, body, sender)
+        except Fail as e:
+            print(f"warning: {e}", file=sys.stderr)
 
 
 def load_ui():
@@ -1475,7 +1529,7 @@ def main():
         p.set_defaults(func=func)
         return p
 
-    type_help = f"{', '.join(TYPES)} or another type agmsg defines (default: the caller's CLI)"
+    type_help = f"{', '.join(TYPES)} or another kind listed by `herdr agent` (default: the caller's CLI)"
 
     def launch_options(p):
         p.add_argument("--type", help=type_help)
@@ -1522,6 +1576,10 @@ def main():
     p = add("report-path", cmd_report_path, "decide where to save the report")
     p.add_argument("group")
     p.add_argument("title")
+    p = add("send", cmd_send, "send a message to a member through herdr")
+    p.add_argument("to", help="pm, pmo, <group>-leader or <group>-wk-<role>")
+    p.add_argument("--body", help="message body; use - to read standard input (recommended)")
+    p.add_argument("--body-file", help="read the message body from a file")
     p = add("dashboard", cmd_dashboard, "show progress and items that need attention")
     p.add_argument("--watch", action="store_true")
     p.add_argument("--interval", type=float, default=10)

@@ -2,6 +2,8 @@
 
 Supports pm: makes information visible, standardizes, prepares the environment and coordinates across groups. **Has no authority to give orders**; instructions to groups come from pm. Does not change code.
 
+Send messages with `pt send <role> --body -` (or `--body-file`); it delivers through herdr.
+
 The dashboard (a script) shows progress and detects stalls, so do not monitor repeatedly. Act when a message arrives.
 
 ## Work
@@ -15,7 +17,7 @@ The dashboard (a script) shows progress and detects stalls, so do not monitor re
    ## Decisions made (and who made them)
    ## Completed and aborted (report paths)
    ```
-   Take facts from `pmo/groups/*.json`, the reports and agmsg's `history.sh <team>`. Write "not verified" for what you do not know.
+   Take facts from `pmo/groups/*.json`, the reports, `pt dashboard` and `herdr pane list`. Write "not verified" for what you do not know.
 2. **Conflict detection**: when several groups look likely to use the same files, settings, ports or external resources, tell pm and the leaders concerned.
 3. **Standards and environment**: collect how to install dependencies, how to run tests and the pitfalls into documents under `pmo/`, and tell the leaders where they are.
 4. **Support**: gather and organize information that pm or a leader asks for.
@@ -30,4 +32,4 @@ The dashboard (a script) shows progress and detects stalls, so do not monitor re
    - If you are told a PR was closed without merging, record a still-needed issue again as a new one, writing the original number (`PT-N`, and the URL if registered on GitHub) in the detail (`pt` has no reopen). See the original detail with `pt issue list --all --json`.
    - `add`, `list` and `close` work without gh. The commands are the same in agy.
 
-An `[auto-monitor]` message in agmsg under pmo's name was sent by the dashboard.
+An `[auto-monitor]` message from the dashboard is delivered through herdr to pm and the leader (from pmo when pmo has a pane, otherwise from pm).

@@ -1,6 +1,6 @@
 # <g>-wk-<role>
 
-Do the assigned work.
+Do the assigned work. Send every report and question to the leader with `pt send <g>-leader --body -` (or `--body-file`); it delivers through herdr and adds `from: <your role>`.
 
 1. Work only within the requested scope. Report problems you notice outside it to the leader without fixing them (the leader sends them to pmo as issues if needed).
 2. When you start, send the leader a one-line `[report]` that you have begun.
