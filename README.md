@@ -5,7 +5,7 @@
 <h1 align="center">honjin</h1>
 
 <p align="center">
-  Delegate multiple development tasks in parallel to a team of AI coding agents—so you can focus on spec decisions and merging PRs.<br>
+  Delegate multiple development tasks in parallel to a team of AI coding agents—so you can focus on spec decisions.<br>
   (Works with Claude Code, Antigravity, and OpenCode inside <a href="https://github.com/herdrdev/herdr">herdr</a>.)
 </p>
 

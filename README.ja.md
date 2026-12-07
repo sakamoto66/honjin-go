@@ -5,7 +5,7 @@
 <h1 align="center">honjin</h1>
 
 <p align="center">
-  複数の開発タスクを AI コーディングエージェントのチームに並列で任せ、人間は「仕様判断」と「PR マージ」に集中するための開発ワークフロー。<br>
+  複数の開発タスクを AI コーディングエージェントのチームに並列で任せ、人間は仕様判断に集中するための開発ワークフロー。<br>
   （Claude Code / Antigravity / OpenCode 対応・<a href="https://github.com/herdrdev/herdr">herdr</a> 上で動作）
 </p>
 
