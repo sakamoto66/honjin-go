@@ -691,6 +691,51 @@ class HonjinConventions(unittest.TestCase):
         self.assertIn("GOAL 1/1 refresh", active)
         self.assertIn("lead", active)
 
+    def test_render_known_and_unknown_alerts(self):
+        alerts = [
+            ("abc", "abc-wk-impl", "blocked"),
+            ("abc", "abc-wk-test", "gone"),
+            ("abc", "user", "approve plan"),
+            ("abc", "bad-role", "unrecognized member role bad-role"),
+            ("abc", "abc-lead", "multiple panes named 'hj-app:abc-lead'"),
+        ]
+        screen = hj.render([], alerts, set(), 200)
+        self.assertIn("abc-wk-impl: stopped at a permission or question prompt", screen)
+        self.assertIn("abc-wk-test: pane is missing", screen)
+        self.assertIn("Waiting for user decision: approve plan", screen)
+        self.assertIn("bad-role: unrecognized member role bad-role", screen)
+        self.assertIn("abc-lead: multiple panes named 'hj-app:abc-lead'", screen)
+
+    def test_snapshot_unknown_alerts_render(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            squads = root / ".honjin" / "pmo" / "squads"
+            squads.mkdir(parents=True)
+            (squads / "abc.json").write_text(json.dumps({
+                "squad": "abc",
+                "mission": "refresh",
+                "status": "working",
+                "updated": "2026-12-07 12:55",
+                "goals": [{"text": "g1", "done": False}],
+                "note": "",
+                "waiting_on_user": "",
+                "members": {
+                    "bad-role": {"active": True},
+                    "abc-lead": {"active": True},
+                },
+            }))
+            lead_label = f"{hj.honjin_name(root)}:abc-lead"
+            dup_panes = [
+                {"pane_id": "p1", "label": lead_label, "cwd": str(root)},
+                {"pane_id": "p2", "label": lead_label, "cwd": str(root)},
+            ]
+            with mock.patch.object(hj, "panes", return_value=dup_panes), \
+                    mock.patch.object(hj, "pane_project_root", return_value=root):
+                rows, alerts = hj.snapshot(root)
+            screen = hj.render(rows, alerts, set(), 240)
+            self.assertIn("bad-role: unrecognized member role bad-role", screen)
+            self.assertIn("abc-lead: multiple panes named", screen)
+
     def test_notify_targets_pm_and_lead(self):
         root = Path("/tmp/my-app")
         run_calls = []

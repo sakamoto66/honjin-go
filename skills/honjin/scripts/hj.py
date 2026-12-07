@@ -1736,7 +1736,7 @@ def render(rows, alerts, stalled, width, issues=(), ui_line=""):
     if alerts or stalled:
         lines += ["", "■ Needs attention"]
         for s, who, what in alerts:
-            text = f"Waiting for user decision: {what}" if who == "user" else f"{who}: {labels[what]}"
+            text = f"Waiting for user decision: {what}" if who == "user" else f"{who}: {labels.get(what, what)}"
             lines.append(f"  [{s}] {text}")
         lines += [f"  [{s}] Stalled: all members idle for {STALL_SECONDS // 60}+ minutes" for s in sorted(stalled)]
     if not rows:
