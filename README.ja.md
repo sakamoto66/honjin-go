@@ -1,122 +1,195 @@
-# project-team
+<p align="center">
+  <img src="assets/honjin-icon.png" alt="honjin icon" width="220">
+</p>
 
-[English](README.md) | 日本語
+<h1 align="center">honjin</h1>
 
-## 概要
+<p align="center">
+  複数の開発タスクを AI コーディングエージェントのチームに並列で任せ、人間は仕様判断に集中するための開発ワークフロー。<br>
+  （Claude Code / Antigravity / OpenCode 対応・<a href="https://github.com/herdrdev/herdr">herdr</a> 上で動作）
+</p>
 
-`project-team` は、依頼をコーディングエージェントのチームで進めるためのエージェントスキルです。チームは `pm`、`pmo`、複数のグループ（それぞれ leader と worker）で構成します。エージェントは [herdr](https://github.com/herdrdev/herdr) の pane に配置し、メッセージは [`herdr agent prompt`](https://herdr.dev/docs/agent-automation) で届けます。同じ仕組みで、どのプロジェクトでも Claude Code、Antigravity（`agy`）、OpenCode に対応します。
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white" alt="Python 3.9+">
+  <img src="https://img.shields.io/badge/CLIs-Claude%20Code%20%7C%20Antigravity%20%7C%20OpenCode-6E40C9" alt="対応 CLI: Claude Code | Antigravity | OpenCode">
+  <img src="https://img.shields.io/badge/OS-Linux%20%7C%20macOS-4EAA25" alt="OS: Linux | macOS">
+</p>
 
-あなたが話す相手は `pm` です。`pm` はミッションごとに、確認方法のある目標を持つグループを作ります。git リポジトリでは、グループは専用の worktree で作業します。グループの leader が仕様を書き、worker を起動し、レビューと目標の確認をして、コードを変えた場合は pull request を作ります。マージするのはあなたです。
+<p align="center">
+  <a href="README.md">English</a> | 日本語
+</p>
 
-## インストール
+## 目次
 
-[skills CLI](https://github.com/vercel-labs/skills) でグローバルにインストールします。
+- [こんな用途で使えます](#こんな用途で使えます)
+- [実際の流れ（イメージ）](#実際の流れイメージ)
+- [仕組みと概要](#仕組みと概要)
+- [主な特徴](#主な特徴)
+- [必要なもの](#必要なもの)
+- [インストール](#インストール)
+- [使い方](#使い方)
+- [役割](#役割)
+- [Report UI](#report-ui)
+- [権限と安全上の注意](#権限と安全上の注意)
+- [ライセンス](#ライセンス)
 
-```bash
-npx skills add sakamoto66/project-team-skill -g
+## こんな用途で使えます
+
+1. **複数タスクの並列処理と独立 PR 作成**: バグ修正・機能追加・ドキュメント更新などの複数タスクを、squad ごとの専用 git worktree（`~/.honjin-wt/`）に分離して同時に進め、タスクごとに独立した PR を作成できます。
+2. **仕様確認〜実装〜独立レビュー〜テスト〜PR 作成の一貫委任**: 実装を担当しない `lead` が仕様整理・タスク分割・統合・検証を行い、実装に関わっていない `review` worker が仕様対比で独立レビューを実施します。人間は仕様判断と最終マージだけに集中できます。
+3. **コード変更を伴わない調査・設計・成果物比較（`--no-worktree` ＋ Report UI）**: コード変更なしの技術調査、設計ドキュメント作成、HTML や画像などの成果物作成・比較も、`pm` が `--no-worktree` で squad を編成し、ローカルの Report UI（`127.0.0.1`）上でレポートや成果物をまとめて閲覧できます。
+4. **複数 CLI・モデルの役割別混在（`--type` / `--model`）**: Claude Code（`claude`）・Antigravity CLI（`agy`）・OpenCode（`opencode`）を 1 つの `honjin` 内で混在できます。設計やレビューに上位モデル、定型作業に軽量モデルなど、役割ごとに使い分けられます。
+5. **作業中に見つかった別件課題の拾い上げ**: 実装・調査中に見つかったミッション外の課題は `pmo` がローカル issue（`HJ-N`）として記録し、スコープ外のまま放置されません。必要なものだけ人間が選んで承認のうえ GitHub Issue 化できます。
+
+## 実際の流れ（イメージ）
+
+<p align="center">
+  <img src="assets/honjin-workflow.png" alt="honjin 並列開発ワークフローのイメージ" width="760">
+</p>
+
+たとえば、`pm` に **「GitHub Issue 3件を並列で直して、それぞれ PR を作って」** と伝えた場合、次の流れで進みます。
+
+1. **チーム編成**: `pm` が 3 つの squad を作成し、それぞれ専用の herdr workspace と git worktree を用意します。
+2. **必要時のみ仕様確認**: ユーザーに見える振る舞いの判断が必要な場合だけ `pm` から通知が届き、該当 squad の `lead` pane で回答します。
+3. **並列実装・独立レビュー・テスト検証**: 各 squad 内で `lead` が実装 worker と独立 `review` worker を動かして検証・統合します。作業中に見つかった別件課題は `pmo` が `HJ-N` として記録します。
+4. **PR とレポートの提出**: 各 squad から 3 本の PR と検証根拠付きの完了レポート（Report UI で閲覧可能）が揃います。
+5. **人間が確認してマージ・継続対応**: 人間が内容を確認して PR をマージします。PR を持つ squad は PR 作成時点で自動解散せず、マージ／クローズまたはユーザーからの明示的な終了指示まで維持されるため、レビュー指摘や追加修正もそのまま同じ squad に続けて依頼できます。
+
+## 仕組みと概要
+
+`honjin` は、依頼を複数のコーディングエージェントで進めるためのエージェントスキルです。本陣（`honjin`）は `pm`、`pmo`、複数の squad（それぞれ lead と worker）で構成します。エージェントは [herdr](https://github.com/herdrdev/herdr) の pane に配置し、メッセージは [`herdr agent prompt`](https://herdr.dev/docs/agent-automation) で届けます。同じ仕組みで、どのプロジェクトでも Claude Code、Antigravity（`agy`）、OpenCode に対応します。
+
+あなたが話す相手は `pm` です。`pm` はミッションごとに、確認方法のある目標を持つ squad を作ります。git リポジトリでは、squad は専用の worktree で作業します。squad の lead が仕様を書き、worker を起動し、レビューと目標の確認をして、コードを変えた場合は pull request を作ります。マージするのはあなたです。
+
+```mermaid
+flowchart LR
+  user["ユーザー"] <--> pm["pm（窓口）"]
+  pm <--> lead["squad-lead（仕様・レビュー・PR）"]
+  lead <--> worker["squad-wk-role（実装・作業）"]
+  pm <--> pmo["pmo（記録・衝突検出 / 指示は出さない）"]
+  pmo <--> lead
 ```
 
-スクリプトが動くことを確認します。
+## 主な特徴
 
-```bash
-python3 "<skill-folder>/scripts/pt.py" --help
-```
-
-`<skill-folder>` は、インストールされた `project-team` フォルダー（`SKILL.md` があるフォルダー）です。
-
-削除するときは次のとおりです。
-
-```bash
-npx skills remove project-team -g
-```
-
-スキルを削除しても、実行中に加えた変更は元に戻りません。`trustedWorkspaces` への追記、worktree とブランチ（`~/.project-team-wt/`）、`.project-team/`、`.git/info/exclude` の行は残ります。[権限と安全上の注意](#権限と安全上の注意)を参照してください。
+- 🤖 **複数 CLI 対応**: Claude Code（`claude`）、Antigravity CLI（`agy`）、OpenCode（`opencode`）を同じ仕組みで利用でき、`--type` で役割ごとの混在も可能です。
+- 🌿 **Squad ごとの git worktree 分離**: ミッションごとに専用ワークツリー（`~/.honjin-wt/`）で作業するため、複数 squad が並列でも衝突しません。
+- ⚡ **常駐デーモン不要のメッセージ配送**: `herdr agent prompt` で直接プロンプトとして配送するため、受信箱・常駐サービス・CLI 別通知設定は不要です。
+- 📊 **読み取り専用 Report UI**: ブラウザでレポートや登録済み成果物を閲覧できます（`127.0.0.1` 限定）。
+- 🔄 **再起動後の確認と明示的な復旧**: `reconcile`（`doctor`）による生存確認と、`resume --dry-run` / `--yes` による保存プロンプトからの手動再開に対応しています（自動再起動はしません）。
+- 🛡️ **人間中心の安全設計**: pull request のマージ、仕様変更、有料 API 呼び出し、外部への送信、権限確認への回答は人間が判断・承認します。
+- 🌐 **多言語対応**: 返信・報告・仕様書はあなたの言語で出力されます。
 
 ## 必要なもの
 
 | 必要なもの | 補足 |
 |---|---|
 | Linux または macOS | |
-| [herdr](https://github.com/herdrdev/herdr) | エージェントは herdr の pane の中で動かします（`HERDR_ENV=1`）。チームのメッセージは `herdr agent prompt` で届けます |
+| [herdr](https://github.com/herdrdev/herdr) | エージェントは herdr の pane の中で動かします（`HERDR_ENV=1`）。エージェント間のメッセージは `herdr agent prompt` で届けます |
 | [Claude Code](https://code.claude.com/docs/en/overview)、[Antigravity CLI](https://antigravity.google/product/antigravity-cli) または [OpenCode](https://opencode.ai/) | エージェントを動かす CLI（`claude`、`agy` または `opencode`） |
 | [Python](https://www.python.org/downloads/) 3.9 以降 | 標準ライブラリのみ使用 |
-| [git](https://git-scm.com/downloads) 2.31 以降 | `pt.py init` はバージョンを確認しません |
+| [git](https://git-scm.com/downloads) 2.31 以降 | `hj.py init` はバージョンを確認しません |
 | [GitHub CLI `gh`](https://cli.github.com/)（任意） | pull request と GitHub issue |
-| `flock`（[util-linux](https://github.com/util-linux/util-linux)、任意） | 複数グループの重い処理を直列化 |
+| `flock`（[util-linux](https://github.com/util-linux/util-linux)、任意） | 複数 squad の重い処理を直列化 |
 
-`pm` が herdr の中で実行する `pt.py init` は、herdr、git、Python を確認し、足りないものをまとめて表示します。`gh` と `flock` がない場合は警告します。
+`pm` が herdr の中で実行する `hj.py init` は、herdr、git、Python を確認し、足りないものをまとめて表示します。`gh` と `flock` がない場合は警告します。
 
 Linux（WSL2）上の herdr 0.9.5 で使ってきました。macOS では確認していません。
+
+## インストール
+
+[skills CLI](https://github.com/vercel-labs/skills) でグローバルにインストールします:
+
+```bash
+npx skills add sakamoto66/honjin-skill -g
+```
+
+### 削除
+
+スキルを削除するときは次のとおりです:
+
+```bash
+npx skills remove honjin -g
+```
+
+スキルを削除しても、実行中に加えた変更は元に戻りません。`trustedWorkspaces` への追記、worktree とブランチ（`~/.honjin-wt/`）、`.honjin/`、`.git/info/exclude` の行は残ります。[権限と安全上の注意](#権限と安全上の注意)を参照してください。
 
 ## 使い方
 
 1. プロジェクトで herdr の pane を開き、`claude`、`agy` または `opencode` を起動します。
-2. pm として動くように頼みます。例: `project-team で pm として動いて`（Claude Code では `/project-team pm` も使えます）。
-3. `pm` が `pt.py init` を実行し、自分の pane を pm にして、`pmo` とダッシュボードを配置します。
-4. やりたいことを `pm` に伝えます。何かを変える作業や長くかかる作業では、`pm` がグループを作り、グループには専用の herdr space が用意されます。
-5. 仕様の質問が待っていると `pm` が知らせたら、leader の pane で答えます。権限の確認画面には、表示された pane で自分で答えます。
+2. pm として動くように頼みます。例: `honjin で pm として動いて`（Claude Code では `/honjin pm` も使えます）。
+3. `pm` が `pmo` とダッシュボードを配置します。
+4. やりたいことを `pm` に伝えます。何かを変える作業や長くかかる作業では、`pm` が squad を作り、squad には専用の herdr workspace が用意されます。
+5. 仕様の質問が待っていると `pm` が知らせたら、lead の pane で答えます。権限の確認画面には、表示された pane で自分で答えます。
 6. 結果と pull request を確認し、自分でマージします。
 
-エージェントは、起動元と同じ CLI で起動します。`init`、`pmo`、`group-create`、`worker` の `--type claude-code|antigravity|opencode` で別の CLI を選べます（`herdr agent` が一覧に出す他の kind も指定できますが、このスキルでは未確認です）。herdr が起動できない CLI の場合、`pt.py` は何も起動せず、その旨を伝えます。
+<p align="center">
+  <img src="assets/honjin-cli.png" alt="honjin 起動後の herdr 画面（pm・pmo・ダッシュボード）" width="760">
+</p>
 
-返信、報告、仕様書はあなたの言語で書かれます。
+### 運用の詳細
 
-エージェント同士は `pt.py send <role> --body -`（または `--body-file`）でやり取りします。role を herdr の pane ラベルに解決し、本文を `herdr agent prompt` で届けます。メッセージがそのままプロンプトになるため、受信箱、バックグラウンドサービス、CLI ごとの通知設定はありません。
+- **CLI の指定**: エージェントは、起動元と同じ CLI で起動します。`init`、`pmo`、`squad-create`、`worker` の `--type claude-code|antigravity|opencode` で別の CLI を選べます（`herdr agent` が一覧に出す他の kind も指定できますが、このスキルでは未確認です）。herdr が起動できない CLI の場合、`hj.py` は何も起動せず、その旨を伝えます。
+- **言語**: 返信、報告、仕様書はあなたの言語で書かれます。
+- **エージェント間通信**: エージェント同士は `hj.py send <role> --body -`（または `--body-file`）でやり取りします。role を herdr の pane ラベルに解決し、本文を `herdr agent prompt` で届けます。メッセージがそのままプロンプトになるため、受信箱、バックグラウンドサービス、CLI ごとの通知設定はありません。
+- **記録と worktree**: 記録はメインのチェックアウトの `.honjin/` に保存され、git リポジトリではこのフォルダが `.git/info/exclude` に追加されます。worktree は `~/.honjin-wt/` の下に作られます（`HJ_WT_HOME` で変更できます）。squad を閉じても worktree とブランチは残ります。
+- **再起動後の確認と再開**: 再起動後は、`hj.py reconcile`（エイリアス: `doctor`）でアクティブな squad／メンバーの生存確認を行い、停止中のメンバー候補を表示します（自動再起動はしません）。`hj.py resume <squad> --dry-run` で計画を確認したうえで、`hj.py resume <squad> --yes` を実行すると、`.honjin/pmo/prompts/` に保存されたプロンプトから明示的に再開できます。
+- **PR を持つ squad の継続運用**: PR を作成した squad は PR 作成時点で自動解散せず、PR のマージ／クローズ、またはユーザーからの明示的な終了指示があるまで維持されます。レビュー指摘への対応や追加修正を、そのまま同じ squad に続けて依頼できます。
 
-記録はメインのチェックアウトの `.project-team/` に保存され、git リポジトリではこのフォルダが `.git/info/exclude` に追加されます。worktree は `~/.project-team-wt/` の下に作られます（`PT_WT_HOME` で変更できます）。グループを閉じても worktree とブランチは残ります。
-
-すべてのコマンドは次で確認できます。
+すべてのコマンドは次で確認できます:
 
 ```bash
-python3 "<skill-folder>/scripts/pt.py" -h
+python3 "<skill-folder>/scripts/hj.py" -h
 ```
 
 ## 役割
 
 | 名前 | 人数 | 役割 |
 |---|---|---|
-| `pm` | 1 | あなたの窓口。グループの作成、継続、終了と、ミッションの目標設定 |
-| `pmo` | 1 | `pm` の支援、記録、グループ間の衝突の検出。指示は出しません |
-| `<group>-leader` | グループごとに1 | 仕様と受け入れの責任者。worker の管理、レビュー、目標の確認、報告。実装はしません |
-| `<group>-wk-<role>` | 0 以上 | 割り当てられた作業 |
+| `pm` | 1 | あなたの窓口。squad の作成、継続、終了と、ミッションの目標設定 |
+| `pmo` | 1 | `pm` の支援、記録、squad 間の衝突の検出。指示は出しません |
+| `<squad>-lead` | squad ごとに1 | 仕様と受け入れの責任者。worker の管理、レビュー、目標の確認、報告。実装はしません |
+| `<squad>-wk-<role>` | 0 以上 | 割り当てられた作業 |
 
-手順は [`SKILL.md`](skills/project-team/SKILL.md) と [`references/`](skills/project-team/references/) にあります。
+手順は [`SKILL.md`](skills/honjin/SKILL.md) と [`references/`](skills/honjin/references/) にあります。
 
 ## Report UI
 
-報告などの文書をブラウザで読むための、読み取り専用の Web サーバーです。`pm` が配置するダッシュボードが一緒に起動して URL を表示します。ダッシュボードの pane で `o` を押すと開きます。ダッシュボードを使わない場合は、プロジェクトで次を実行します（herdr は不要。Ctrl+C で停止）。
+報告などの文書をブラウザで読むための、読み取り専用の Web サーバーです。`pm` が配置するダッシュボードが一緒に起動して URL を表示します。ダッシュボードの pane で `o` を押すと開きます（WSL では Windows ブラウザで開きます）。ダッシュボードを使わない場合は、プロジェクトで次を実行します（herdr は不要。Ctrl+C で停止）:
 
 ```bash
-python3 "<skill-folder>/scripts/pt.py" ui [--port N]
+python3 "<skill-folder>/scripts/hj.py" ui [--port N]
 ```
 
 - `127.0.0.1` だけで待ち受けます。ポートはプロジェクトごとに固定です（8700-9699。使用中なら後続のポート）。
-- `.project-team/` と、`pm` が `pt.py artifact add` で登録したファイルやフォルダを表示します。`.` で始まる名前は配信しません。
+- `.honjin/` と、`pm` が `hj.py artifact add` で登録したファイルやフォルダを表示します。`.` で始まる名前は配信しません。
 - Markdown は、jsDelivr からバージョンとハッシュを固定して読み込む marked と mermaid で、ブラウザ側で整形します。オフラインではソースを表示します。
 
 ## 権限と安全上の注意
 
-使う前に読んでください。このスキルは、あなたのアカウントであなたの端末を操作するコーディングエージェントを複数起動します。各エージェントは、使っている CLI の利用枠や課金を消費します。
+> [!IMPORTANT]
+> 使う前に読んでください。このスキルは、あなたのアカウントであなたの端末を操作するコーディングエージェントを複数起動します。各エージェントは、使っている CLI の利用枠や課金を消費します。
 
-**エージェントができること**
+### エージェントができること
 
-- エージェントは、あなたの CLI の権限設定のまま起動します。このスキルは権限の確認を省略するフラグを追加しません。`pt.py` が渡す引数で、herdr の pane 内で `herdr agent start` により起動します。
-- スキルの指示では、グループのブランチ（`pt/<group>/...`）への commit と push、そのブランチからの pull request の作成と更新を、毎回の確認なしで行えます。
+- エージェントは、あなたの CLI の権限設定のまま起動します。このスキルは権限の確認を省略するフラグを追加しません。`hj.py` が渡す引数で、herdr の pane 内で `herdr agent start` により起動します。
+- スキルの指示では、squad のブランチ（`hj/<squad>/...`）への commit と push、そのブランチからの pull request の作成と更新を、毎回の確認なしで行えます。
 - スキルの指示は、pull request のマージ、既定ブランチへの直接 push、force push、チェックの回避を禁止しています。有料 API の呼び出し、その作業で作っていないものの削除、外部サービスの変更や外部への送信（上の push と pull request を除く）、範囲やユーザーに見える動作の変更、権限の確認画面への回答には、あなたの許可が必要としています。
 - **これらはエージェントへの指示であり、技術的な強制ではありません。** 起きてはならないことは、CLI の権限設定やリポジトリのブランチ保護で防いでください。
 
-**スクリプトが端末に加える変更**
+### スクリプトが端末に加える変更
 
-- `pt.py` は、herdr の pane と space を作成、改名、終了し、`herdr agent start` でエージェントを起動し、`herdr agent prompt` でメッセージを送ります。バックグラウンドサービスをインストールしたり、プロジェクトに agent の hook を書き込んだりはしません。
-- Antigravity のエージェントでは、プロジェクトが Antigravity CLI の設定の `trustedWorkspaces` にすでに含まれる場合、`pt.py` はグループの worktree もそのリストに追加します。
-- `pt.py` は、git の worktree とブランチを作り、`.git/info/exclude` を編集します。
-- `pt.py issue github` は、`--yes` がなければプレビューだけです。`--yes` を付けると GitHub issue を作成します。
+- `hj.py` は、herdr の pane と workspace を作成、改名、終了し、`herdr agent start` でエージェントを起動し、`herdr agent prompt` でメッセージを送ります。バックグラウンドサービスをインストールしたり、プロジェクトに agent の hook を書き込んだりはしません。
+- Antigravity のエージェントでは、プロジェクトが Antigravity CLI の設定の `trustedWorkspaces` にすでに含まれる場合、`hj.py` は squad の worktree もそのリストに追加します。
+- `hj.py` は、git の worktree とブランチを作り、`.git/info/exclude` を編集します。
+- `hj.py issue github` は、`--yes` がなければプレビューだけです。`--yes` を付けると GitHub issue を作成し、ローカル issue を自動でクローズします。
 
-**Report UI**
+### Report UI の注意点
 
 - **認証はありません。** あなたの端末の `127.0.0.1` に接続できるユーザーやプログラムは、配信内容を読めます。
 - HTML ファイルを登録すると、そのフォルダ以下も配信されます（未コミットのファイルを含む）。秘密情報や個人情報がある場所は登録しないでください。
-- `.project-team/` 内のもの（エージェントが書いたものを含む）も含め、HTML ファイルはサンドボックスで表示しますが、その中のスクリプトは実行され、外部と通信できます。ブラウザで実行してよいファイルだけを開いてください。
+- `.honjin/` 内のもの（エージェントが書いたものを含む）も含め、HTML ファイルはサンドボックスで表示しますが、その中のスクリプトは実行され、外部と通信できます。ブラウザで実行してよいファイルだけを開いてください。
 
 ## ライセンス
 

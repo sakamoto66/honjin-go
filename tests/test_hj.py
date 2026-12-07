@@ -1,0 +1,1366 @@
+"""Agent type selection, herdr messaging, squad lifecycle, and Report UI in hj.py/ui.py. Runs without herdr."""
+
+import contextlib
+import http.client
+import importlib.util
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "skills/honjin/scripts"
+SCRIPT = SCRIPTS_DIR / "hj.py"
+UI_SCRIPT = SCRIPTS_DIR / "ui.py"
+
+spec = importlib.util.spec_from_file_location("hj", SCRIPT)
+hj = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hj)
+spawn_impl = hj.spawn
+
+ui_spec = importlib.util.spec_from_file_location("ui", UI_SCRIPT)
+ui = importlib.util.module_from_spec(ui_spec)
+ui_spec.loader.exec_module(ui)
+
+
+def processes(*comms):
+    """A fake `ps`: comms[0] is this process, each following one its parent."""
+    chain = iter(comms)
+
+    def run(cmd, **kwargs):
+        comm = next(chain, None)
+        out = f"100 {comm}\n" if comm else ""
+        return subprocess.CompletedProcess(cmd, 0, out, "")
+
+    return run
+
+
+class CallerType(unittest.TestCase):
+    def detect(self, env, *comms):
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(hj, "run", processes(*comms)):
+            return hj.caller_type()
+
+    def test_environment_marker(self):
+        self.assertEqual(self.detect({"OPENCODE": "1"}), "opencode")
+        self.assertEqual(self.detect({"CLAUDECODE": "1"}), "claude-code")
+        self.assertEqual(self.detect({"CLAUDE_CODE_SESSION_ID": "x"}), "claude-code")
+        self.assertEqual(self.detect({"ANTIGRAVITY_SOURCE_METADATA": "x"}), "antigravity")
+
+    def test_parent_process(self):
+        for comm, expected in (("opencode", "opencode"), ("claude", "claude-code"), ("agy", "antigravity")):
+            self.assertEqual(self.detect({}, "python3", "bash", comm), expected)
+
+    def test_nearest_parent_decides_between_inherited_markers(self):
+        env = {"OPENCODE": "1", "CLAUDECODE": "1"}
+        self.assertEqual(self.detect(env, "python3", "bash", "opencode", "bash", "claude"), "opencode")
+        self.assertEqual(self.detect(env, "python3", "bash", "claude", "bash", "opencode"), "claude-code")
+
+    def test_several_markers_without_a_known_parent(self):
+        env = {"ANTIGRAVITY_SOURCE_METADATA": "x", "CLAUDECODE": "1"}
+        self.assertEqual(self.detect(env, "python3"), "antigravity")
+
+    def test_hj_agent_type_overrides_detection(self):
+        self.assertEqual(self.detect({"HJ_AGENT_TYPE": "antigravity", "OPENCODE": "1"}), "antigravity")
+
+    def test_unknown_caller(self):
+        self.assertEqual(self.detect({}, "python3", "bash"), "claude-code")
+
+
+class Launch(unittest.TestCase):
+    """hj commands with herdr faked."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.task = self.root / "task.md"
+        self.task.write_text("do it\n")
+        self.spawned = []
+        self.commands = []
+        self.created_panes = {}
+        patches = [
+            mock.patch.dict(os.environ, {"OPENCODE": "1", "HERDR_PANE_ID": "p0"}, clear=True),
+            mock.patch.object(hj, "project_root", return_value=self.root),
+            mock.patch.object(hj, "require_all"),
+            mock.patch.object(hj, "require_herdr"),
+            mock.patch.object(hj, "is_git", return_value=False),
+            mock.patch.object(hj, "herdr", side_effect=self.fake_herdr),
+            mock.patch.object(hj, "run", side_effect=self.fake_run),
+            mock.patch.object(hj, "spawn", side_effect=self.fake_spawn),
+            mock.patch.object(hj, "labeled", side_effect=self.fake_labeled),
+            mock.patch.object(hj, "pm_pane", return_value={"pane_id": "p0"}),
+            mock.patch.object(hj, "worker_anchor", return_value=("p1", "v")),
+            mock.patch.object(hj, "equalize_columns"),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def fake_run(self, cmd, **kwargs):
+        self.commands.append([str(c) for c in cmd])
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    def fake_spawn(self, root, name, agent_type, *args):
+        self.spawned.append((name, agent_type))
+        label = f"{hj.honjin_name(root)}:{name}"
+        self.created_panes[label] = {
+            "pane_id": f"spawned-{name}", "cwd": str(self.root), "label": label,
+        }
+
+    def fake_labeled(self, label, root=None, pane_list=None):
+        return self.created_panes.get(label)
+
+    def fake_herdr(self, *args):
+        if args[:2] == ("pane", "get"):
+            label = next((name for name, pane in self.created_panes.items()
+                          if pane["pane_id"] == args[2]), "")
+            return {"pane": {
+                "pane_id": args[2], "cwd": str(self.root), "label": label,
+            }}
+        if args[:2] == ("workspace", "create"):
+            return {"workspace": {"workspace_id": "w1"}, "root_pane": {"pane_id": "p1"}}
+        if args[:2] == ("pane", "split"):
+            return {"pane": {"pane_id": "dashboard", "cwd": str(self.root)}}
+        if args[:2] == ("pane", "rename"):
+            self.created_panes[args[3]] = {
+                "pane_id": args[2], "cwd": str(self.root), "label": args[3],
+            }
+        return {}
+
+    def hj(self, *argv):
+        with mock.patch.object(sys, "argv", ["hj.py", *argv]), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            hj.main()
+
+    def check_squad_and_worker(self, expected, *options):
+        self.hj("squad-create", "abc", "--mission", "m", "--goal", "g", "--task-file", str(self.task), *options)
+        self.hj("worker", "abc", "impl", "--task-file", str(self.task), *options)
+        self.assertEqual(self.spawned, [("abc-lead", expected), ("abc-wk-impl", expected)])
+        state = hj.load_squad(self.root, "abc")
+        self.assertEqual(state["squad"], "abc")
+        members = state["members"]
+        self.assertEqual({n: m["type"] for n, m in members.items()}, dict(self.spawned))
+
+
+class LaunchedType(Launch):
+    """Under an OpenCode parent, what is spawned or joined is what is recorded."""
+
+    def test_default_is_opencode(self):
+        self.check_squad_and_worker("opencode")
+
+    def test_explicit_type_wins(self):
+        for agent_type in ("claude-code", "antigravity"):
+            with self.subTest(agent_type):
+                self.setUp()
+                self.check_squad_and_worker(agent_type, "--type", agent_type)
+
+    def test_explicit_opencode_under_another_parent(self):
+        os.environ.pop("OPENCODE")
+        os.environ["CLAUDECODE"] = "1"
+        self.check_squad_and_worker("opencode", "--type", "opencode")
+
+    def test_explicit_type_wins_over_hj_agent_type(self):
+        os.environ["HJ_AGENT_TYPE"] = "antigravity"
+        self.check_squad_and_worker("claude-code", "--type", "claude-code")
+
+    def test_init_and_pmo(self):
+        for options, expected in (((), "opencode"), (("--type", "claude-code"), "claude-code")):
+            with self.subTest(expected):
+                self.commands.clear()
+                self.spawned.clear()
+                self.created_panes.clear()
+                self.hj("init", *options)
+                self.assertIn(f"{hj.honjin_name(self.root)}:pm", self.created_panes)
+                self.assertTrue((self.root / ".honjin" / "pmo" / "squads").is_dir())
+                self.hj("pmo", *options)
+                self.assertEqual(self.spawned, [("pmo", expected)])
+
+
+class RoleClaims(Launch):
+    def test_squad_create_refuses_an_existing_lead_pane(self):
+        label = f"{hj.honjin_name(self.root)}:abc-lead"
+        self.created_panes[label] = {"pane_id": "old-lead", "cwd": str(self.root), "label": label}
+        with self.assertRaises(SystemExit):
+            self.hj("squad-create", "abc", "--mission", "m", "--goal", "g", "--task-file", str(self.task))
+        self.assertEqual(self.spawned, [])
+        self.assertFalse(hj.squad_path(self.root, "abc").exists())
+
+    def test_worker_refuses_an_existing_role_pane(self):
+        self.hj("squad-create", "abc", "--mission", "m", "--goal", "g", "--task-file", str(self.task))
+        label = f"{hj.honjin_name(self.root)}:abc-wk-impl"
+        self.created_panes[label] = {"pane_id": "old-worker", "cwd": str(self.root), "label": label}
+        with self.assertRaises(SystemExit):
+            self.hj("worker", "abc", "impl", "--task-file", str(self.task))
+        self.assertEqual(self.spawned, [("abc-lead", "opencode")])
+
+
+class SquadCreateBase(unittest.TestCase):
+    """Verify squad branch start points against real temporary Git repositories."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.container = Path(tmp.name)
+        self.root = self.container / "project"
+        self.root.mkdir()
+        self.task = self.container / "task.md"
+        self.task.write_text("do it\n")
+        self.worktrees = self.container / "worktrees"
+        self.git("init", "-b", "main")
+        self.git("config", "user.name", "Test User")
+        self.git("config", "user.email", "test@example.com")
+        (self.root / "file").write_text("initial\n")
+        self.git("add", "file")
+        self.git("commit", "-m", "initial")
+        self.local = self.git("rev-parse", "HEAD")
+        (self.root / "file").write_text("upstream\n")
+        self.git("commit", "-am", "upstream")
+        self.upstream = self.git("rev-parse", "HEAD")
+        (self.root / "file").write_text("custom base\n")
+        self.git("commit", "-am", "custom base")
+        self.custom = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", self.upstream)
+        self.git("update-ref", "refs/heads/main", self.local)
+        self.git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+        self.git("config", "branch.main.remote", "origin")
+        self.git("config", "branch.main.merge", "refs/heads/main")
+
+    def git(self, *args):
+        result = subprocess.run(
+            ["git", *args], cwd=self.root, check=True, capture_output=True, text=True
+        )
+        return result.stdout.strip()
+
+    def create_squad(self, *options):
+        labels = [None, {"pane_id": "lead"}]
+
+        def fake_herdr(*args):
+            if args[:2] == ("workspace", "create"):
+                return {"workspace": {"workspace_id": "w1"}, "root_pane": {"pane_id": "lead"}}
+            return {}
+
+        argv = [
+            "hj.py", "squad-create", "abc", "--mission", "mission", "--goal", "goal",
+            "--task-file", str(self.task), *options,
+        ]
+        with mock.patch.object(hj, "project_root", return_value=self.root), \
+                mock.patch.object(hj, "require_herdr"), \
+                mock.patch.object(hj, "herdr", side_effect=fake_herdr), \
+                mock.patch.object(hj, "spawn", return_value="lead"), \
+                mock.patch.object(hj, "labeled", side_effect=labels), \
+                mock.patch.object(hj, "WT_HOME", self.worktrees), \
+                mock.patch.object(sys, "argv", argv), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            hj.main()
+        return self.git("rev-parse", "refs/heads/hj/abc/main")
+
+    def test_default_uses_upstream_even_when_it_differs_from_local_head(self):
+        self.assertNotEqual(self.upstream, self.local)
+        self.assertEqual(self.create_squad(), self.upstream)
+
+    def test_default_without_upstream_uses_current_local_branch(self):
+        self.git("config", "--unset", "branch.main.remote")
+        self.git("config", "--unset", "branch.main.merge")
+        self.assertEqual(self.create_squad(), self.local)
+
+    def test_explicit_base_takes_precedence_over_upstream(self):
+        self.assertEqual(self.create_squad("--base", self.custom), self.custom)
+
+    def test_detached_head_uses_head(self):
+        self.git("checkout", "--detach", self.local)
+        self.assertEqual(self.create_squad(), self.local)
+
+
+class OpenCodeModel(Launch):
+    """OpenCode's interactive CLI uses its configured default model."""
+
+    def test_explicit_model_is_ignored_and_not_recorded(self):
+        self.hj(
+            "squad-create", "abc", "--mission", "m", "--goal", "g",
+            "--task-file", str(self.task), "--model", "opencode-go/gpt-6-luna",
+        )
+        self.hj(
+            "worker", "abc", "impl", "--task-file", str(self.task),
+            "--model", "opencode-go/gpt-6-luna",
+        )
+        members = hj.load_squad(self.root, "abc")["members"]
+        self.assertEqual({name: member["model"] for name, member in members.items()}, {
+            "abc-lead": "", "abc-wk-impl": "",
+        })
+
+    def run_spawn(self, agent_type, model):
+        commands = []
+
+        def fake_herdr(*args):
+            if args[:2] == ("pane", "split"):
+                return {"pane": {"pane_id": "p9", "cwd": str(self.root)}}
+            return {}
+
+        def fake_run(cmd, **kwargs):
+            commands.append([str(part) for part in cmd])
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(hj, "herdr", side_effect=fake_herdr), mock.patch.object(
+            hj, "run", side_effect=fake_run
+        ):
+            spawn_impl(
+                self.root, "abc-lead", agent_type, self.root, "p0", "v",
+                model, "boot",
+            )
+        return commands
+
+    def test_spawn_omits_model_flag_for_opencode(self):
+        commands = self.run_spawn("opencode", "opencode-go/gpt-6-luna")
+        start = next(c for c in commands if c[:3] == ["herdr", "agent", "start"])
+        self.assertNotIn("--model", start)
+
+    def test_spawn_keeps_model_flag_for_other_clis(self):
+        commands = self.run_spawn("claude-code", "claude-sonnet")
+        start = next(c for c in commands if c[:3] == ["herdr", "agent", "start"])
+        self.assertIn("--model", start)
+        self.assertIn("claude-sonnet", start)
+        # --pane is a herdr option; the model flag is passed through to the CLI after --.
+        self.assertLess(start.index("--pane"), start.index("--"))
+        self.assertLess(start.index("--"), start.index("--model"))
+
+    def test_spawn_sends_the_boot_prompt_through_herdr(self):
+        commands = self.run_spawn("opencode", None)
+        prompt = next(c for c in commands if c[:3] == ["herdr", "agent", "prompt"])
+        self.assertEqual(prompt[3], "p9")
+        self.assertEqual(prompt[4], "boot")
+
+
+class PaneRoles(unittest.TestCase):
+    def test_project_root_at_resolves_git_worktree(self):
+        git_dir = subprocess.CompletedProcess([], 0, "/workspace/project/.git\n", "")
+        with mock.patch.object(hj, "git", return_value=git_dir):
+            self.assertEqual(hj.project_root_at("/workspace/project/.honjin-wt/abc/main"), Path("/workspace/project"))
+
+    def test_role_labels_match_member_names(self):
+        self.assertEqual(hj.role_label("honjin", "pm"), "honjin:pm")
+        self.assertEqual(hj.role_label("honjin", "lead", "abc"), "honjin:abc-lead")
+        self.assertEqual(hj.role_label("honjin", "wk-impl", "abc"), "honjin:abc-wk-impl")
+        self.assertEqual(hj.squad_member_label("honjin", "abc", "abc-lead"), "honjin:abc-lead")
+        self.assertEqual(hj.squad_member_label("honjin", "abc", "abc-wk-impl"), "honjin:abc-wk-impl")
+        self.assertIsNone(hj.squad_member_label("honjin", "abc", "other-lead"))
+        self.assertEqual(hj.member_label("honjin", "pm"), "honjin:pm")
+        self.assertEqual(hj.member_label("honjin", "abc-lead"), "honjin:abc-lead")
+        self.assertEqual(hj.member_label("honjin", "abc-wk-impl"), "honjin:abc-wk-impl")
+        self.assertIsNone(hj.member_label("honjin", "other"))
+
+    def test_lookup_is_exact(self):
+        pane_list = [
+            {"pane_id": "p1", "label": "honjin:abc-lead-old", "cwd": "/project"},
+            {"pane_id": "p2", "label": "honjin:abc-lead", "cwd": "/project"},
+        ]
+        with mock.patch.object(hj, "pane_project_root", return_value=Path("/project")):
+            self.assertEqual(hj.labeled("honjin:abc-lead", Path("/project"), pane_list)["pane_id"], "p2")
+
+    def test_lookup_fails_on_duplicate_exact_labels(self):
+        pane_list = [
+            {"pane_id": "p1", "label": "honjin:pm", "cwd": "/one"},
+            {"pane_id": "p2", "label": "honjin:pm", "cwd": "/two"},
+        ]
+        with mock.patch.object(hj, "panes", return_value=pane_list), self.assertRaisesRegex(
+            hj.Fail, "multiple Herdr panes"
+        ):
+            hj.labeled("honjin:pm")
+
+    def test_lookup_fails_on_duplicate_labels_in_one_project(self):
+        pane_list = [
+            {"pane_id": "p1", "label": "honjin:pm", "cwd": "/project/a"},
+            {"pane_id": "p2", "label": "honjin:pm", "cwd": "/project/b"},
+        ]
+        with mock.patch.object(hj, "pane_project_root", return_value=Path("/project")), self.assertRaisesRegex(
+            hj.Fail, "multiple panes named"
+        ):
+            hj.labeled("honjin:pm", Path("/project"), pane_list)
+
+    def test_lookup_fails_on_project_root_mismatch(self):
+        pane_list = [{"pane_id": "p1", "label": "honjin:pm", "cwd": "/wrong"}]
+        with mock.patch.object(hj, "pane_project_root", return_value=Path("/wrong")), self.assertRaisesRegex(
+            hj.Fail, "none belongs to project /expected"
+        ):
+            hj.labeled("honjin:pm", Path("/expected"), pane_list)
+
+    def test_lookup_uses_project_root_to_ignore_stale_foreign_label(self):
+        pane_list = [
+            {"pane_id": "stale", "label": "honjin:pm", "cwd": "/other-project"},
+            {"pane_id": "current", "label": "honjin:pm", "cwd": "/expected"},
+        ]
+
+        def pane_root(pane, label):
+            return Path(pane["cwd"])
+
+        with mock.patch.object(hj, "pane_project_root", side_effect=pane_root):
+            pane = hj.labeled("honjin:pm", Path("/expected"), pane_list)
+        self.assertEqual(pane["pane_id"], "current")
+
+    def test_role_claim_lock_rejects_concurrent_claim(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with hj.role_lock(root, "honjin:abc-lead"):
+                with self.assertRaisesRegex(hj.Fail, "already being claimed"):
+                    with hj.role_lock(root, "honjin:abc-lead"):
+                        pass
+
+    def test_squad_lock_serializes_concurrent_state_updates(self):
+        import threading, time as _time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hj.squads_dir(root).mkdir(parents=True, exist_ok=True)
+            state = {
+                "squad": "abc", "mission": "m", "status": "working", "created": hj.now(),
+                "goals": [], "note": "", "waiting_on_user": "", "members": {
+                    "abc-lead": {"type": "opencode", "dir": str(root), "model": "", "active": True, "since": hj.now()},
+                },
+                "workdir": str(root), "branch": "", "reports": [],
+            }
+            hj.save_squad(root, state)
+
+            barrier = threading.Barrier(2)
+            errors = []
+
+            def add_member(name):
+                try:
+                    barrier.wait(timeout=2)
+                    with hj.squad_lock(root, "abc"):
+                        current = hj.load_squad(root, "abc")
+                        current["members"][name] = {
+                            "type": "opencode", "dir": str(root), "model": "", "active": True, "since": hj.now(),
+                        }
+                        # Widen the window so a missing lock would lose one update.
+                        _time.sleep(0.2)
+                        hj.save_squad(root, current)
+                except Exception as e:
+                    errors.append(e)
+
+            t1 = threading.Thread(target=add_member, args=("abc-wk-a",))
+            t2 = threading.Thread(target=add_member, args=("abc-wk-b",))
+            t1.start()
+            t2.start()
+            t1.join(timeout=5)
+            t2.join(timeout=5)
+
+            self.assertEqual(errors, [])
+            final = hj.load_squad(root, "abc")
+            self.assertEqual(
+                sorted(final["members"]),
+                ["abc-lead", "abc-wk-a", "abc-wk-b"],
+            )
+
+
+class OtherKind(Launch):
+    """Types outside TYPES are started only when herdr lists the kind."""
+
+    def test_defined_by_herdr(self):
+        with mock.patch.object(hj, "herdr_kind_list", return_value={"pi"}):
+            self.check_squad_and_worker("pi", "--type", "pi")
+
+    def test_without_kind_nothing_is_created(self):
+        with mock.patch.object(hj, "herdr_kind_list", return_value={"pi"}):
+            for argv in (
+                ("init",),
+                ("pmo",),
+                ("squad-create", "abc", "--mission", "m", "--goal", "g", "--task-file", str(self.task)),
+            ):
+                for name in ("unknown", "../x"):
+                    with self.subTest(command=argv[0], type=name), self.assertRaises(SystemExit):
+                        self.hj(*argv, "--type", name)
+        self.assertEqual(self.spawned, [])
+        self.assertFalse(hj.squad_path(self.root, "abc").exists())
+        self.assertFalse((self.root / ".honjin").exists())
+        self.assertFalse([c for c in self.commands if c[0] != "bash"])
+
+
+class UnsavedWork(unittest.TestCase):
+    def test_untracked_files_count_as_unsaved_work(self):
+        state = {"members": {"abc-lead": {"dir": str(SCRIPT.parent)}}}
+
+        def dirty(status):
+            with mock.patch.object(hj, "is_git", return_value=True), mock.patch.object(
+                    hj, "git", return_value=subprocess.CompletedProcess([], 0, status, "")):
+                return hj.dirty_dirs(state)
+
+        self.assertEqual(dirty(""), [])
+        self.assertEqual(dirty("?? any-file.md\n"), [str(SCRIPT.parent)])
+
+
+class ReconcileResume(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / ".honjin" / "pmo" / "squads").mkdir(parents=True)
+        (self.root / ".honjin" / "pmo" / "prompts").mkdir(parents=True)
+        self.honjin = hj.honjin_name(self.root)
+        self.panes = []
+        patches = [
+            mock.patch.object(hj, "project_root", return_value=self.root),
+            mock.patch.object(hj, "panes", side_effect=lambda: self.panes),
+            mock.patch.object(hj, "herdr", side_effect=self.fake_herdr),
+            mock.patch.object(hj, "run", side_effect=self.fake_run),
+            mock.patch.object(hj, "require_herdr"),
+            mock.patch.dict(os.environ, {"HERDR_PANE_ID": "p0"}, clear=True),
+        ]
+        for pch in patches:
+            pch.start()
+            self.addCleanup(pch.stop)
+        self.commands = []
+
+    def fake_run(self, cmd, **kwargs):
+        self.commands.append([str(c) for c in cmd])
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    def fake_herdr(self, *args):
+        if args[:2] == ("pane", "get"):
+            for pane in self.panes:
+                if pane["pane_id"] == args[2]:
+                    return {"pane": pane}
+            return {"pane": {"pane_id": args[2], "cwd": str(self.root), "label": ""}}
+        if args[:2] == ("pane", "list"):
+            return {"panes": self.panes}
+        if args[:2] == ("workspace", "list"):
+            return {"workspaces": []}
+        if args[:2] == ("pane", "rename"):
+            return {}
+        return {}
+
+    def write_squad(self, state):
+        hj.save_squad(self.root, state)
+        return state
+
+    def test_reconcile_reports_pane_missing_and_dead_agent(self):
+        task = self.root / ".honjin" / "pmo" / "prompts" / "abc-lead.md"
+        task.write_text("do it\n")
+        self.write_squad({
+            "squad": "abc", "mission": "m", "status": "working", "created": "2026-01-01 00:00",
+            "goals": [{"text": "g", "done": False}], "note": "", "waiting_on_user": "",
+            "members": {
+                "abc-lead": {"type": "opencode", "dir": str(self.root), "model": "", "active": True,
+                             "task_file": str(task.relative_to(self.root))},
+                "abc-wk-impl": {"type": "claude-code", "dir": str(self.root), "model": "m", "active": True,
+                                "task_file": str(task.relative_to(self.root))},
+            },
+            "workdir": str(self.root), "branch": "", "reports": [], "workspace": "w1",
+        })
+        self.panes = [{"pane_id": "p1", "label": f"{self.honjin}:abc-lead", "cwd": str(self.root),
+                       "agent_status": "dead"}]
+        rows = hj.reconcile_state(self.root)
+        by = {r["member"]: r for r in rows}
+        self.assertEqual(by["abc-lead"]["status"], "agent_missing_or_dead")
+        self.assertEqual(by["abc-wk-impl"]["status"], "pane_missing")
+        # metadata refreshed
+        state = hj.load_squad(self.root, "abc")
+        self.assertEqual(state["members"]["abc-lead"]["last_seen_status"], "dead")
+
+    def test_reconcile_alive(self):
+        task = self.root / ".honjin" / "pmo" / "prompts" / "abc-lead.md"
+        task.write_text("do it\n")
+        self.write_squad({
+            "squad": "abc", "mission": "m", "status": "working", "created": "2026-01-01 00:00",
+            "goals": [{"text": "g", "done": False}], "note": "", "waiting_on_user": "",
+            "members": {"abc-lead": {"type": "opencode", "dir": str(self.root), "model": "", "active": True,
+                                     "task_file": str(task.relative_to(self.root))}},
+            "workdir": str(self.root), "branch": "", "reports": [], "workspace": "w1",
+        })
+        self.panes = [{"pane_id": "p1", "label": f"{self.honjin}:abc-lead", "cwd": str(self.root),
+                       "agent_status": "working"}]
+        rows = hj.reconcile_state(self.root)
+        self.assertEqual(rows[0]["status"], "alive")
+
+    def test_resume_dry_run_does_not_spawn(self):
+        task = self.root / ".honjin" / "pmo" / "prompts" / "abc-lead.md"
+        task.write_text("do it\n")
+        self.write_squad({
+            "squad": "abc", "mission": "m", "status": "working", "created": "2026-01-01 00:00",
+            "goals": [{"text": "g", "done": False}], "note": "", "waiting_on_user": "",
+            "members": {"abc-lead": {"type": "opencode", "dir": str(self.root), "model": "", "active": True,
+                                     "task_file": str(task.relative_to(self.root))}},
+            "workdir": str(self.root), "branch": "", "reports": [], "workspace": "w1",
+        })
+        self.panes = []
+        with mock.patch.object(hj, "spawn", side_effect=AssertionError("should not spawn")):
+            with mock.patch.object(sys, "argv", ["hj.py", "resume", "abc"]):
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    hj.main()
+        self.assertIn("dry-run", out.getvalue())
+
+    def test_resume_explicit_dry_run_flag_does_not_spawn(self):
+        task = self.root / ".honjin" / "pmo" / "prompts" / "abc-lead.md"
+        task.write_text("do it\n")
+        self.write_squad({
+            "squad": "abc", "mission": "m", "status": "working", "created": "2026-01-01 00:00",
+            "goals": [{"text": "g", "done": False}], "note": "", "waiting_on_user": "",
+            "members": {"abc-lead": {"type": "opencode", "dir": str(self.root), "model": "", "active": True,
+                                     "task_file": str(task.relative_to(self.root))}},
+            "workdir": str(self.root), "branch": "", "reports": [], "workspace": "w1",
+        })
+        self.panes = []
+        with mock.patch.object(hj, "spawn", side_effect=AssertionError("should not spawn")):
+            with mock.patch.object(sys, "argv", ["hj.py", "resume", "abc", "--dry-run"]):
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    hj.main()
+        self.assertIn("resume plan:", out.getvalue())
+        self.assertIn("dry-run", out.getvalue())
+
+    def test_resume_dry_run_and_yes_are_mutually_exclusive(self):
+        with mock.patch.object(hj, "spawn", side_effect=AssertionError("should not spawn")):
+            with mock.patch.object(sys, "argv", ["hj.py", "resume", "abc", "--dry-run", "--yes"]):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as cm:
+                        hj.main()
+        self.assertEqual(cm.exception.code, 2)
+
+    def test_resume_yes_spawns_only_dead_members(self):
+        task = self.root / ".honjin" / "pmo" / "prompts" / "abc-lead.md"
+        task.write_text("lead task\n")
+        wtask = self.root / ".honjin" / "pmo" / "prompts" / "abc-wk-impl.md"
+        wtask.write_text("worker task\n")
+        self.write_squad({
+            "squad": "abc", "mission": "m", "status": "working", "created": "2026-01-01 00:00",
+            "goals": [{"text": "g", "done": False}], "note": "", "waiting_on_user": "",
+            "members": {
+                "abc-lead": {"type": "opencode", "dir": str(self.root), "model": "", "active": True,
+                             "task_file": str(task.relative_to(self.root)), "label": f"{self.honjin}:abc-lead"},
+                "abc-wk-impl": {"type": "opencode", "dir": str(self.root), "model": "", "active": True,
+                                "task_file": str(wtask.relative_to(self.root)), "label": f"{self.honjin}:abc-wk-impl"},
+            },
+            "workdir": str(self.root), "branch": "", "reports": [], "workspace": "w1",
+        })
+        # lead alive, worker missing
+        self.panes = [{"pane_id": "p1", "label": f"{self.honjin}:abc-lead", "cwd": str(self.root),
+                       "agent_status": "idle"}]
+        spawned = []
+
+        def fake_spawn(root, name, agent_type, project, anchor, split, model, prompt):
+            spawned.append((name, anchor, split, prompt))
+            self.panes.append({"pane_id": "p-new", "label": f"{self.honjin}:{name}", "cwd": str(self.root), "agent_status": "idle"})
+            return "p-new"
+
+        with mock.patch.object(hj, "spawn", side_effect=fake_spawn), \
+             mock.patch.object(hj, "record_spawned_member") as rec, \
+             mock.patch.object(sys, "argv", ["hj.py", "resume", "abc", "--yes"]), \
+             contextlib.redirect_stdout(io.StringIO()):
+            hj.main()
+        self.assertEqual([s[0] for s in spawned], ["abc-wk-impl"])
+        # lead was alive at plan time and must not be spawned
+        self.assertNotIn("abc-lead", [s[0] for s in spawned])
+        rec.assert_called_once()
+
+    def test_init_warns_but_does_not_restart(self):
+        task = self.root / ".honjin" / "pmo" / "prompts" / "abc-lead.md"
+        task.write_text("do it\n")
+        self.write_squad({
+            "squad": "abc", "mission": "m", "status": "working", "created": "2026-01-01 00:00",
+            "goals": [{"text": "g", "done": False}], "note": "", "waiting_on_user": "",
+            "members": {"abc-lead": {"type": "opencode", "dir": str(self.root), "model": "", "active": True,
+                                     "task_file": str(task.relative_to(self.root))}},
+            "workdir": str(self.root), "branch": "", "reports": [], "workspace": "w1",
+        })
+        # pm pane exists for init
+        self.panes = [{"pane_id": "p0", "label": f"{self.honjin}:pm", "cwd": str(self.root), "agent_status": "idle"}]
+        with mock.patch.object(hj, "require_all"), \
+             mock.patch.object(hj, "is_git", return_value=False), \
+             mock.patch.object(hj, "spawn", side_effect=AssertionError("must not auto-restart")), \
+             mock.patch.object(sys, "argv", ["hj.py", "init"]), \
+             contextlib.redirect_stdout(io.StringIO()) as out:
+            hj.main()
+        text = out.getvalue()
+        self.assertIn("no auto-restart", text)
+        self.assertIn("hj.py resume abc --dry-run", text)
+
+    def test_backward_compat_old_state_without_task_file(self):
+        # old state shape has no task_file/metadata
+        self.write_squad({
+            "squad": "abc", "mission": "m", "status": "working", "created": "2026-01-01 00:00",
+            "goals": [{"text": "g", "done": False}], "note": "", "waiting_on_user": "",
+            "members": {"abc-lead": {"type": "opencode", "dir": str(self.root), "model": "", "active": True, "since": "2026-01-01 00:00"}},
+            "workdir": str(self.root), "branch": "", "reports": [], "workspace": "w1",
+        })
+        self.panes = []
+        rows = hj.reconcile_state(self.root)
+        self.assertEqual(rows[0]["status"], "pane_missing")
+        # no crash; state still loadable
+        state = hj.load_squad(self.root, "abc")
+        self.assertEqual(state["members"]["abc-lead"]["type"], "opencode")
+
+    def test_resume_yes_rejects_when_role_lock_held(self):
+        task = self.root / ".honjin" / "pmo" / "prompts" / "abc-lead.md"
+        task.write_text("lead task\n")
+        wtask = self.root / ".honjin" / "pmo" / "prompts" / "abc-wk-impl.md"
+        wtask.write_text("worker task\n")
+        self.write_squad({
+            "squad": "abc", "mission": "m", "status": "working", "created": "2026-01-01 00:00",
+            "goals": [{"text": "g", "done": False}], "note": "", "waiting_on_user": "",
+            "members": {
+                "abc-lead": {"type": "opencode", "dir": str(self.root), "model": "", "active": True,
+                             "task_file": str(task.relative_to(self.root)), "label": f"{self.honjin}:abc-lead"},
+                "abc-wk-impl": {"type": "opencode", "dir": str(self.root), "model": "", "active": True,
+                                "task_file": str(wtask.relative_to(self.root)), "label": f"{self.honjin}:abc-wk-impl"},
+            },
+            "workdir": str(self.root), "branch": "", "reports": [], "workspace": "w1",
+        })
+        self.panes = [{"pane_id": "p1", "label": f"{self.honjin}:abc-lead", "cwd": str(self.root),
+                       "agent_status": "idle"}]
+        err = io.StringIO()
+        with hj.role_lock(self.root, f"{self.honjin}:abc-wk-impl"):
+            with mock.patch.object(hj, "spawn", side_effect=AssertionError("should not spawn")), \
+                 mock.patch.object(sys, "argv", ["hj.py", "resume", "abc", "--yes"]), \
+                 contextlib.redirect_stdout(io.StringIO()), \
+                 contextlib.redirect_stderr(err):
+                with self.assertRaises(SystemExit) as cm:
+                    hj.main()
+        self.assertNotEqual(cm.exception.code, 0)
+        self.assertIn("already being claimed", err.getvalue())
+
+    def test_resume_yes_acquires_role_lock_before_squad_lock(self):
+        task = self.root / ".honjin" / "pmo" / "prompts" / "abc-lead.md"
+        task.write_text("lead task\n")
+        wtask = self.root / ".honjin" / "pmo" / "prompts" / "abc-wk-impl.md"
+        wtask.write_text("worker task\n")
+        self.write_squad({
+            "squad": "abc", "mission": "m", "status": "working", "created": "2026-01-01 00:00",
+            "goals": [{"text": "g", "done": False}], "note": "", "waiting_on_user": "",
+            "members": {
+                "abc-lead": {"type": "opencode", "dir": str(self.root), "model": "", "active": True,
+                             "task_file": str(task.relative_to(self.root)), "label": f"{self.honjin}:abc-lead"},
+                "abc-wk-impl": {"type": "opencode", "dir": str(self.root), "model": "", "active": True,
+                                "task_file": str(wtask.relative_to(self.root)), "label": f"{self.honjin}:abc-wk-impl"},
+            },
+            "workdir": str(self.root), "branch": "", "reports": [], "workspace": "w1",
+        })
+        self.panes = [{"pane_id": "p1", "label": f"{self.honjin}:abc-lead", "cwd": str(self.root),
+                       "agent_status": "idle"}]
+
+        orig_role_lock = hj.role_lock
+        orig_squad_lock = hj.squad_lock
+        held_role = []
+        held_squad = []
+        events = []
+        role_while_squad = []
+
+        @contextlib.contextmanager
+        def spy_role_lock(root, label):
+            if held_squad:
+                role_while_squad.append(label)
+            with orig_role_lock(root, label):
+                held_role.append(label)
+                events.append(("role_enter", label))
+                try:
+                    yield
+                finally:
+                    events.append(("role_exit", label))
+                    held_role.pop()
+
+        @contextlib.contextmanager
+        def spy_squad_lock(root, squad):
+            with orig_squad_lock(root, squad):
+                held_squad.append(squad)
+                events.append(("squad_enter", squad))
+                try:
+                    yield
+                finally:
+                    events.append(("squad_exit", squad))
+                    held_squad.pop()
+
+        def fake_spawn(root, name, agent_type, project, anchor, split, model, prompt):
+            self.assertIn(f"{self.honjin}:{name}", held_role)
+            self.assertEqual(held_squad, [])
+            self.panes.append({"pane_id": "p-new", "label": f"{self.honjin}:{name}", "cwd": str(self.root), "agent_status": "idle"})
+            return "p-new"
+
+        with mock.patch.object(hj, "role_lock", side_effect=spy_role_lock), \
+             mock.patch.object(hj, "squad_lock", side_effect=spy_squad_lock), \
+             mock.patch.object(hj, "spawn", side_effect=fake_spawn), \
+             mock.patch.object(sys, "argv", ["hj.py", "resume", "abc", "--yes"]), \
+             contextlib.redirect_stdout(io.StringIO()):
+            hj.main()
+
+        role_label = f"{self.honjin}:abc-wk-impl"
+        self.assertEqual(role_while_squad, [])
+        self.assertIn(("role_enter", role_label), events)
+        self.assertIn(("squad_enter", "abc"), events)
+        first_squad_exit = events.index(("squad_exit", "abc"))
+        role_enter = events.index(("role_enter", role_label))
+        role_exit = events.index(("role_exit", role_label))
+        self.assertLess(first_squad_exit, role_enter)
+        inside_role = events[role_enter + 1:role_exit]
+        self.assertIn(("squad_enter", "abc"), inside_role)
+
+    def test_resume_does_not_duplicate_squad_or_role_lines(self):
+        # Case A: prompts saved via persist_task already contain squad=abc (and role=impl for worker).
+        lead_tf = hj.persist_task(self.root, "abc", "abc-lead", "squad=abc\nlead body")
+        worker_tf = hj.persist_task(self.root, "abc", "abc-wk-impl", "squad=abc\nrole=impl\nworker body")
+        self.write_squad({
+            "squad": "abc", "mission": "m", "status": "working", "created": "2026-01-01 00:00",
+            "goals": [{"text": "g", "done": False}], "note": "", "waiting_on_user": "",
+            "members": {
+                "abc-lead": {"type": "opencode", "dir": str(self.root), "model": "", "active": True,
+                             "task_file": lead_tf, "label": f"{self.honjin}:abc-lead"},
+                "abc-wk-impl": {"type": "opencode", "dir": str(self.root), "model": "", "active": True,
+                                "task_file": worker_tf, "label": f"{self.honjin}:abc-wk-impl"},
+            },
+            "workdir": str(self.root), "branch": "", "reports": [], "workspace": "w1",
+        })
+        self.panes = []
+        prompts_a = {}
+
+        def fake_spawn_a(root, name, agent_type, project, anchor, split, model, prompt):
+            prompts_a[name] = prompt
+            return f"p-{name}"
+
+        with mock.patch.object(hj, "resume_anchor", return_value=("p-root", "v", "workspace-root")), \
+             mock.patch.object(hj, "spawn", side_effect=fake_spawn_a), \
+             mock.patch.object(hj, "record_spawned_member"), \
+             mock.patch.object(sys, "argv", ["hj.py", "resume", "abc", "--yes"]), \
+             contextlib.redirect_stdout(io.StringIO()):
+            hj.main()
+
+        self.assertEqual(prompts_a["abc-lead"].splitlines().count("squad=abc"), 1)
+        self.assertIn("lead body", prompts_a["abc-lead"])
+        self.assertEqual(prompts_a["abc-wk-impl"].splitlines().count("squad=abc"), 1)
+        self.assertEqual(prompts_a["abc-wk-impl"].splitlines().count("role=impl"), 1)
+        self.assertIn("worker body", prompts_a["abc-wk-impl"])
+
+        # Case B: legacy prompts without squad= or role= still receive them once.
+        (self.root / lead_tf).write_text("lead legacy\n")
+        (self.root / worker_tf).write_text("worker legacy\n")
+        prompts_b = {}
+
+        def fake_spawn_b(root, name, agent_type, project, anchor, split, model, prompt):
+            prompts_b[name] = prompt
+            return f"p-{name}"
+
+        with mock.patch.object(hj, "resume_anchor", return_value=("p-root", "v", "workspace-root")), \
+             mock.patch.object(hj, "spawn", side_effect=fake_spawn_b), \
+             mock.patch.object(hj, "record_spawned_member"), \
+             mock.patch.object(sys, "argv", ["hj.py", "resume", "abc", "--yes"]), \
+             contextlib.redirect_stdout(io.StringIO()):
+            hj.main()
+
+        self.assertEqual(prompts_b["abc-lead"].splitlines().count("squad=abc"), 1)
+        self.assertIn("lead legacy", prompts_b["abc-lead"])
+        self.assertEqual(prompts_b["abc-wk-impl"].splitlines().count("squad=abc"), 1)
+        self.assertEqual(prompts_b["abc-wk-impl"].splitlines().count("role=impl"), 1)
+        self.assertIn("worker legacy", prompts_b["abc-wk-impl"])
+
+
+class Messaging(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_send_message_uses_herdr_agent_prompt(self):
+        pane = {"pane_id": "p9", "label": "honjin:abc-lead", "cwd": str(self.root)}
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append([str(part) for part in cmd])
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(hj, "labeled", return_value=pane), mock.patch.object(
+            hj, "run", side_effect=fake_run
+        ):
+            hj.send_message(self.root, "abc-lead", "body", "pm")
+
+        self.assertEqual(calls, [["herdr", "agent", "prompt", "p9", "from: pm\nbody"]])
+
+    def test_send_message_fails_without_a_pane(self):
+        with mock.patch.object(hj, "labeled", return_value=None), self.assertRaisesRegex(
+            hj.Fail, "there is no abc-lead pane"
+        ):
+            hj.send_message(self.root, "abc-lead", "body", "pm")
+
+    def test_sender_name_comes_from_the_pane_label(self):
+        pane = {"pane": {"pane_id": "p9", "label": f"{hj.honjin_name(self.root)}:abc-wk-impl"}}
+        with mock.patch.dict(os.environ, {"HERDR_PANE_ID": "p9"}), mock.patch.object(
+            hj, "herdr", return_value=pane
+        ):
+            self.assertEqual(hj.sender_name(self.root), "abc-wk-impl")
+
+
+class HonjinConventions(unittest.TestCase):
+    def test_names_and_issue_ref(self):
+        root = Path("/tmp/my-app")
+        name = hj.honjin_name(root)
+        self.assertTrue(name.startswith("hj-my-app-"))
+        self.assertEqual(len(name.rsplit("-", 1)[1]), 4)
+        agent = hj.herdr_agent_name(root, "abc-lead")
+        self.assertEqual(agent, f"hj-{name[-4:]}-abc-lead")
+        self.assertEqual(hj.herdr_agent_name(root, "!!!"), f"hj-{name[-4:]}")
+        self.assertEqual(hj.issue_ref(12), "HJ-12")
+
+    def test_boot_prompt_uses_honjin_and_role_procedures(self):
+        root = Path("/tmp/my-app")
+        lead_prompt = hj.boot_prompt(root, "abc-lead", "lead", "squad=abc\ntask")
+        self.assertIn("then act as abc-lead of honjin.", lead_prompt)
+        self.assertIn(f"honjin={hj.honjin_name(root)} root={root} hj=", lead_prompt)
+        self.assertIn("references/lead.md", lead_prompt)
+        self.assertIn("squad=abc\ntask", lead_prompt)
+
+        wk_prompt = hj.boot_prompt(root, "abc-wk-impl", "worker", "squad=abc\ntask")
+        self.assertIn("then act as abc-wk-impl of honjin.", wk_prompt)
+        self.assertIn("references/worker.md", wk_prompt)
+
+    def test_render_empty_and_active_squad(self):
+        empty = hj.render([], [], set(), 100)
+        self.assertIn("honjin dashboard", empty)
+        self.assertIn("No active squads", empty)
+
+        state = {
+            "squad": "abc",
+            "mission": "refresh",
+            "status": "working",
+            "updated": "2026-12-07 12:55",
+            "goals": [{"text": "g1", "done": True}],
+            "note": "ok",
+            "waiting_on_user": "",
+        }
+        active = hj.render([(state, {"abc-lead": "working"})], [], set(), 100)
+        self.assertIn("[abc]", active)
+        self.assertIn("GOAL 1/1 refresh", active)
+        self.assertIn("lead", active)
+
+    def test_render_known_and_unknown_alerts(self):
+        alerts = [
+            ("abc", "abc-wk-impl", "blocked"),
+            ("abc", "abc-wk-test", "gone"),
+            ("abc", "user", "approve plan"),
+            ("abc", "bad-role", "unrecognized member role bad-role"),
+            ("abc", "abc-lead", "multiple panes named 'hj-app:abc-lead'"),
+        ]
+        screen = hj.render([], alerts, set(), 200)
+        self.assertIn("abc-wk-impl: stopped at a permission or question prompt", screen)
+        self.assertIn("abc-wk-test: pane is missing", screen)
+        self.assertIn("Waiting for user decision: approve plan", screen)
+        self.assertIn("bad-role: unrecognized member role bad-role", screen)
+        self.assertIn("abc-lead: multiple panes named 'hj-app:abc-lead'", screen)
+
+    def test_snapshot_unknown_alerts_render(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            squads = root / ".honjin" / "pmo" / "squads"
+            squads.mkdir(parents=True)
+            (squads / "abc.json").write_text(json.dumps({
+                "squad": "abc",
+                "mission": "refresh",
+                "status": "working",
+                "updated": "2026-12-07 12:55",
+                "goals": [{"text": "g1", "done": False}],
+                "note": "",
+                "waiting_on_user": "",
+                "members": {
+                    "bad-role": {"active": True},
+                    "abc-lead": {"active": True},
+                },
+            }))
+            lead_label = f"{hj.honjin_name(root)}:abc-lead"
+            dup_panes = [
+                {"pane_id": "p1", "label": lead_label, "cwd": str(root)},
+                {"pane_id": "p2", "label": lead_label, "cwd": str(root)},
+            ]
+            with mock.patch.object(hj, "panes", return_value=dup_panes), \
+                    mock.patch.object(hj, "pane_project_root", return_value=root):
+                rows, alerts = hj.snapshot(root)
+            screen = hj.render(rows, alerts, set(), 240)
+            self.assertIn("bad-role: unrecognized member role bad-role", screen)
+            self.assertIn("abc-lead: multiple panes named", screen)
+
+    def test_notify_targets_pm_and_lead(self):
+        root = Path("/tmp/my-app")
+        run_calls = []
+        sent = []
+
+        def fake_run(cmd, **kwargs):
+            run_calls.append([str(c) for c in cmd])
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        def fake_send(r, to, body, sender):
+            sent.append((to, body, sender))
+
+        with mock.patch.object(hj, "run", side_effect=fake_run), \
+                mock.patch.object(hj, "labeled", return_value={"pane_id": "p-pmo"}), \
+                mock.patch.object(hj, "send_message", side_effect=fake_send):
+            hj.notify(root, "abc", "abc-wk-impl: blocked")
+
+        self.assertEqual(run_calls[0][:4], ["herdr", "notification", "show", "honjin [abc]"])
+        self.assertEqual([s[0] for s in sent], ["pm", "abc-lead"])
+        self.assertTrue(all("honjin [abc]" in s[1] for s in sent))
+
+        sent.clear()
+        with mock.patch.object(hj, "run", side_effect=fake_run), \
+                mock.patch.object(hj, "labeled", return_value={"pane_id": "p-pmo"}), \
+                mock.patch.object(hj, "send_message", side_effect=fake_send):
+            hj.notify(root, "abc", "abc-lead: blocked")
+        self.assertEqual([s[0] for s in sent], ["pm"])
+
+
+class ReportUI(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.honjin_dir = self.root / ".honjin"
+        (self.honjin_dir / "pmo" / "squads").mkdir(parents=True)
+
+    def test_paths_and_doc_root(self):
+        self.assertEqual(ui.DOT_ALLOWED, (".honjin", ".honjin-wt"))
+        self.assertEqual(ui.data_dir(self.root), str(self.root / ".honjin"))
+        with mock.patch.dict(os.environ, {"HJ_WT_HOME": str(self.root / ".custom-wt")}):
+            self.assertEqual(ui.wt_home(), str((self.root / ".custom-wt").resolve()))
+        doc_root = ui.DocRoot(str(self.honjin_dir), "/d/", "/r/", "Documents")
+        self.assertEqual(doc_root.view, "/d/")
+
+    def test_http_routes_and_artifact_serving(self):
+        squad_file = self.honjin_dir / "pmo" / "squads" / "abc.json"
+        squad_file.write_text(json.dumps({
+            "squad": "abc",
+            "mission": "migrate",
+            "status": "working",
+            "created": "2026-12-07 12:00",
+            "updated": "2026-12-07 12:30",
+            "goals": [{"text": "done it", "done": True}],
+            "note": "in progress",
+            "waiting_on_user": "",
+            "reports": [],
+        }))
+        issues_file = self.honjin_dir / "pmo" / "issues.json"
+        issues_file.write_text(json.dumps({
+            "next": 2,
+            "issues": [{
+                "id": 1,
+                "title": "Sample issue",
+                "detail": "details",
+                "from": "abc",
+                "status": "open",
+                "created": "2026-12-07 12:00",
+                "updated": "2026-12-07 12:00",
+                "github": None,
+                "closed_reason": None,
+                "closed_note": "",
+            }],
+        }))
+        artifact_file = self.root / "notes.md"
+        artifact_file.write_text("# Artifact\n")
+        item = ui.add_artifact(str(self.root), str(artifact_file), "Notes", squad="abc")
+        self.assertEqual(item["squad"], "abc")
+
+        server = ui.start(str(self.root), port=0)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def get(path):
+            conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=5)
+            self.addCleanup(conn.close)
+            conn.request("GET", path, headers={"Host": f"127.0.0.1:{server.port}"})
+            resp = conn.getresponse()
+            return resp.status, resp.getheader("Server"), resp.getheader("Location"), resp.read().decode("utf-8")
+
+        status, srv, _, body = get("/")
+        self.assertEqual(status, 200)
+        self.assertEqual(srv.strip(), "hj-report-ui")
+        self.assertIn("honjin Report UI", body)
+        self.assertIn("<h2>Squads</h2>", body)
+        self.assertIn('href="/s/abc"', body)
+        self.assertIn("HJ-1", body)
+
+        status, _, _, body = get("/s/abc")
+        self.assertEqual(status, 200)
+        self.assertIn("Squad abc", body)
+        self.assertIn("[abc] migrate", body)
+
+        status, _, loc, _ = get("/a/1/")
+        self.assertEqual(status, 302)
+        self.assertEqual(loc, "/a/1/v/notes.md")
+
+        status, _, _, body = get(loc)
+        self.assertEqual(status, 200)
+        self.assertIn("# Artifact", body)
+
+    def test_issues_html_classifies_open_auto_closed_and_legacy_github(self):
+        issues_file = self.honjin_dir / "pmo" / "issues.json"
+        issues_file.write_text(json.dumps({
+            "next": 5,
+            "issues": [
+                {
+                    "id": 1,
+                    "title": "Open issue",
+                    "detail": "",
+                    "from": "abc",
+                    "status": "open",
+                    "created": "2026-12-07 12:00",
+                    "updated": "2026-12-07 12:00",
+                    "github": None,
+                    "closed_reason": None,
+                    "closed_note": "",
+                },
+                {
+                    "id": 2,
+                    "title": "Auto closed issue",
+                    "detail": "",
+                    "from": "abc",
+                    "status": "closed",
+                    "created": "2026-12-07 12:00",
+                    "updated": "2026-12-07 12:10",
+                    "github": {"repo": "owner/repo", "number": 12, "url": "https://github.com/owner/repo/issues/12"},
+                    "closed_reason": "github",
+                    "closed_note": "",
+                },
+                {
+                    "id": 3,
+                    "title": "Legacy github status issue",
+                    "detail": "",
+                    "from": "pm",
+                    "status": "github",
+                    "created": "2026-12-07 12:00",
+                    "updated": "2026-12-07 12:05",
+                    "github": {"repo": "owner/repo", "number": 9, "url": "https://github.com/owner/repo/issues/9"},
+                    "closed_reason": None,
+                    "closed_note": "",
+                },
+                {
+                    "id": 4,
+                    "title": "Closed with note and github",
+                    "detail": "",
+                    "from": "pm",
+                    "status": "closed",
+                    "created": "2026-12-07 12:00",
+                    "updated": "2026-12-07 12:15",
+                    "github": {"repo": "owner/repo", "number": 15, "url": "https://github.com/owner/repo/issues/15"},
+                    "closed_reason": "resolved",
+                    "closed_note": "fixed",
+                },
+            ],
+        }))
+
+        server = ui.start(str(self.root), port=0)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=5)
+        self.addCleanup(conn.close)
+        conn.request("GET", "/", headers={"Host": f"127.0.0.1:{server.port}"})
+        resp = conn.getresponse()
+        body = resp.read().decode("utf-8")
+
+        self.assertEqual(resp.status, 200)
+        open_section, closed_section = body.split("<h3>Closed 3</h3>", 1)
+        self.assertIn("<h3>Open 1</h3>", open_section)
+        self.assertIn("HJ-1", open_section)
+        self.assertNotIn("HJ-2", open_section)
+        self.assertNotIn("HJ-3", open_section)
+        self.assertNotIn("HJ-4", open_section)
+
+        self.assertIn("HJ-2", closed_section)
+        self.assertIn("Moved to GitHub (owner/repo#12)", closed_section)
+        self.assertIn("HJ-3", closed_section)
+        self.assertIn("Moved to GitHub (owner/repo#9)", closed_section)
+        self.assertIn("HJ-4", closed_section)
+        self.assertIn("Resolved (owner/repo#15, fixed)", closed_section)
+
+
+class Issues(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        (self.root / ".honjin" / "pmo").mkdir(parents=True)
+        patch = mock.patch.object(hj, "project_root", return_value=self.root)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def run_hj(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "argv", ["hj.py", *argv]), \
+                contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            try:
+                hj.main()
+                code = 0
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue(), err.getvalue()
+
+    def test_issue_github_auto_closes_and_rejects_duplicate(self):
+        code, out, err = self.run_hj("issue", "add", "--title", "Fix bug", "--detail", "details", "--from", "ghi")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.strip(), "issue=HJ-1")
+
+        url = "https://github.com/owner/repo/issues/42"
+        with mock.patch.object(hj, "gh", return_value=f"{url}\n") as gh_mock:
+            code, out, err = self.run_hj("issue", "github", "1", "--repo", "owner/repo", "--yes")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.strip(), f"closed=HJ-1 reason=github github={url}")
+        gh_mock.assert_called_once()
+
+        data = hj.load_issues(self.root)
+        issue = hj.find_issue(data, 1)
+        self.assertEqual(issue["status"], "closed")
+        self.assertEqual(issue["closed_reason"], "github")
+        self.assertEqual(issue["closed_note"], "")
+        self.assertEqual(issue["github"], {"repo": "owner/repo", "number": 42, "url": url})
+
+        code, out, err = self.run_hj("issue", "list")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.strip(), "no issues")
+        self.assertEqual(hj.issue_section(self.root), [])
+
+        code, out, err = self.run_hj("issue", "list", "--all")
+        self.assertEqual(code, 0, err)
+        self.assertIn("HJ-1 closed Fix bug", out)
+        self.assertIn(url, out)
+        self.assertIn("github", out)
+
+        code, out, err = self.run_hj("issue", "github", "1", "--repo", "owner/repo", "--yes")
+        self.assertEqual(code, 1)
+        self.assertIn(f"issue HJ-1 is already registered: {url}", err)
+
+    def test_issue_sync_removed(self):
+        self.assertFalse(hasattr(hj, "cmd_issue_sync"))
+        code, _, err = self.run_hj("issue", "sync")
+        self.assertNotEqual(code, 0)
+        self.assertTrue(err)
+
+    def test_legacy_github_status_backward_compat(self):
+        legacy_url = "https://github.com/owner/repo/issues/9"
+        hj.save_issues(self.root, {
+            "next": 3,
+            "issues": [
+                {
+                    "id": 1,
+                    "title": "Legacy issue",
+                    "detail": "",
+                    "from": "pm",
+                    "status": "github",
+                    "created": "2026-12-07 12:00",
+                    "updated": "2026-12-07 12:00",
+                    "github": {"repo": "owner/repo", "number": 9, "url": legacy_url},
+                    "closed_reason": None,
+                    "closed_note": "",
+                },
+                {
+                    "id": 2,
+                    "title": "Open issue",
+                    "detail": "",
+                    "from": "abc",
+                    "status": "open",
+                    "created": "2026-12-07 12:00",
+                    "updated": "2026-12-07 12:00",
+                    "github": None,
+                    "closed_reason": None,
+                    "closed_note": "",
+                },
+            ],
+        })
+
+        data = hj.load_issues(self.root)
+        self.assertEqual(len(data["issues"]), 2)
+
+        code, out, err = self.run_hj("issue", "list")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("HJ-1", out)
+        self.assertIn("HJ-2 open Open issue", out)
+
+        section_lines = hj.issue_section(self.root)
+        self.assertEqual(section_lines, ["", "ISSUES 1", "  HJ-2   Open issue"])
+        section = "\n".join(section_lines)
+        self.assertNotIn("HJ-1", section)
+        self.assertNotIn("open", section)
+        self.assertNotIn("📝", section)
+
+        code, out, err = self.run_hj("issue", "list", "--all")
+        self.assertEqual(code, 0, err)
+        self.assertIn("HJ-1 github Legacy issue", out)
+        self.assertIn(legacy_url, out)
+        self.assertIn("HJ-2 open Open issue", out)
+
+        code, out, err = self.run_hj("issue", "github", "1", "--repo", "owner/repo", "--yes")
+        self.assertEqual(code, 1)
+        self.assertIn(f"issue HJ-1 is already registered: {legacy_url}", err)
+
+    def test_issue_section_formatting_and_alignment(self):
+        self.assertFalse(hasattr(hj, "ISSUE_ICONS"))
+        self.assertEqual(hj.issue_section(self.root), [])
+
+        def make_issue(number, title, status="open"):
+            return {
+                "id": number,
+                "title": title,
+                "detail": "",
+                "from": "idf",
+                "status": status,
+                "created": "2026-12-07 12:00",
+                "updated": "2026-12-07 12:00",
+                "github": None,
+                "closed_reason": "resolved" if status == "closed" else None,
+                "closed_note": "",
+            }
+
+        # 1〜3 桁のみの場合のインデント確認
+        hj.save_issues(self.root, {
+            "next": 1000,
+            "issues": [
+                make_issue(1, "One digit"),
+                make_issue(12, "Two digits"),
+                make_issue(999, "Three digits"),
+            ],
+        })
+        lines_1_to_3 = hj.issue_section(self.root)
+        self.assertEqual(
+            lines_1_to_3,
+            [
+                "",
+                "ISSUES 3",
+                "  HJ-1   One digit",
+                "  HJ-12  Two digits",
+                "  HJ-999 Three digits",
+            ],
+        )
+
+        # 4 桁および closed / github が混在しても 1〜3 桁のインデントは変わらない
+        hj.save_issues(self.root, {
+            "next": 1002,
+            "issues": [
+                make_issue(1, "One digit"),
+                make_issue(12, "Two digits"),
+                make_issue(999, "Three digits"),
+                make_issue(1000, "Four digits"),
+                make_issue(2, "Closed issue", status="closed"),
+                {
+                    **make_issue(3, "Legacy github", status="github"),
+                    "github": {"repo": "owner/repo", "number": 3, "url": "https://github.com/owner/repo/issues/3"},
+                },
+            ],
+        })
+        lines_mixed = hj.issue_section(self.root)
+        self.assertEqual(
+            lines_mixed,
+            [
+                "",
+                "ISSUES 4",
+                "  HJ-1   One digit",
+                "  HJ-12  Two digits",
+                "  HJ-999 Three digits",
+                "  HJ-1000 Four digits",
+            ],
+        )
+        self.assertEqual(lines_mixed[2:5], lines_1_to_3[2:5])
+        joined = "\n".join(lines_mixed)
+        self.assertNotIn("open", joined)
+        self.assertNotIn("📝", joined)
+
+        # 破損 JSON のエラー表示は維持される
+        hj.issues_path(self.root).write_text("{broken")
+        self.assertEqual(hj.issue_section(self.root), ["", "Cannot read the issue list: pmo/issues.json"])
+
+
+if __name__ == "__main__":
+    unittest.main()
