@@ -113,7 +113,7 @@ To remove the skill:
 npx skills remove honjin -g
 ```
 
-Removing the skill does not undo what it did while running. The entries added to `trustedWorkspaces`, the worktrees and branches (`~/.honjin-wt/`), `.honjin/` and its line in `.git/info/exclude` remain; see [Permissions and safety](#permissions-and-safety).
+Removing the skill does not undo what it did while running. The worktrees and branches (`~/.honjin-wt/`), `.honjin/` and its line in `.git/info/exclude` remain; see [Permissions and safety](#permissions-and-safety).
 
 ## Usage
 
@@ -181,7 +181,7 @@ python3 "<skill-folder>/scripts/hj.py" ui [--port N]
 ### What the scripts change on your machine
 
 - `hj.py` starts agents with `herdr agent start`, sends messages with `herdr agent prompt`, and creates, renames and closes herdr panes and workspaces. It does not install a background service or write agent hooks into your projects.
-- For Antigravity agents, if the project is already in `trustedWorkspaces` of the Antigravity CLI settings, `hj.py` adds the squad's worktree to that list.
+- `hj.py` does not modify agent CLI configuration files (such as Antigravity CLI settings); workspace trust for worktrees is left to your CLI's normal prompts and your own configuration.
 - `hj.py` creates git worktrees and branches and edits `.git/info/exclude`.
 - `hj.py issue github` only previews unless `--yes` is given; with `--yes` it creates a GitHub issue and automatically closes the local issue.
 

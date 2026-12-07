@@ -425,25 +425,6 @@ def launch_model(agent_type, requested):
     return requested
 
 
-def trust_antigravity(root, project):
-    """Add a worktree made by this script to agy's trusted list, only if its repo already is."""
-    if not project.is_relative_to(WT_HOME):
-        return
-    app = Path(os.environ.get("ANTIGRAVITY_APP_DATA_DIR") or HOME / ".gemini/antigravity-cli")
-    path = app / "settings.json"
-    if not path.exists():
-        return
-    settings = json.loads(path.read_text())
-    trusted = settings.get("trustedWorkspaces", [])
-    if str(root) not in trusted or str(project) in trusted:
-        return
-    settings["trustedWorkspaces"] = trusted + [str(project)]
-    tmp = path.with_suffix(f".tmp{os.getpid()}")
-    tmp.write_text(json.dumps(settings, ensure_ascii=False, indent=2) + "\n")
-    tmp.chmod(0o600)
-    tmp.replace(path)
-
-
 def herdr_agent_name(root, name):
     """Herdr agent name: [a-z][a-z0-9_-]{0,31}, unique within the project honjin."""
     base = re.sub(r"[^a-z0-9_-]+", "-", f"hj-{honjin_name(root)[-4:]}-{name}".lower()).strip("-_")
@@ -506,8 +487,6 @@ def spawn(root, name, agent_type, project, anchor, split, model, prompt):
     label = member_label(honjin, name)
     if not label:
         raise Fail(f"{name} is not a valid member role")
-    if agent_type == "antigravity":
-        trust_antigravity(root, project)
     direction = "down" if split == "v" else "right"
     agent_name = herdr_agent_name(root, name)
     args = []
