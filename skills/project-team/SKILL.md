@@ -35,6 +35,8 @@ Write messages, reports, specs, and user replies in the user's language. Keep `[
 - Team name is per project. `pt init` establishes the project/team root and team name; later commands resolve root from the current working directory. Run `pt` management commands from the established root. Do not run `pt init` from a different pane working directory.
 - Store team records in `<team-root>/.project-team/`, never under a pane's working directory. The pane working directory may differ from the project/team root.
 
+- After a PC restart, `pt init` and `pt reconcile` (alias: `doctor`) detect dead active group members but never auto-restart them. Use `pt resume <g> --dry-run` to review the plan, then `pt resume <g> --yes` to restart explicitly from saved prompts under `.project-team/pmo/prompts/`.
+
 ## Communication
 
 Routes:

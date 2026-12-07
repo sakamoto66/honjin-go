@@ -156,7 +156,15 @@ def load_group(root, g):
     path = group_path(root, g)
     if not path.exists():
         raise Fail(f"group {g} does not exist")
-    return json.loads(path.read_text())
+    state = json.loads(path.read_text())
+    # Backward compat: old states may miss newer fields.
+    state.setdefault("members", {})
+    state.setdefault("reports", [])
+    state.setdefault("goals", [])
+    for member in state["members"].values():
+        if isinstance(member, dict):
+            member.setdefault("active", True)
+    return state
 
 
 def save_group(root, state):
@@ -170,6 +178,41 @@ def save_group(root, state):
 
 def all_groups(root):
     return [json.loads(p.read_text()) for p in sorted(groups_dir(root).glob("*.json"))]
+
+def prompts_dir(root):
+    return data_dir(root) / "pmo" / "prompts"
+
+
+def relative_to_root(root, path):
+    path = Path(path).resolve()
+    root = Path(root).resolve()
+    try:
+        return str(path.relative_to(root))
+    except ValueError:
+        return str(path)
+
+
+def persist_task(root, group, name, task_text, source=None):
+    """Store the boot task under .project-team so resume can read it after reboot."""
+    path = prompts_dir(root) / f"{name}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".tmp{os.getpid()}")
+    tmp.write_text(task_text.rstrip("\n") + "\n")
+    tmp.replace(path)
+    return relative_to_root(root, path)
+
+
+def task_text_from_state(root, state, member_name):
+    member = state.get("members", {}).get(member_name, {})
+    for path in (member.get("task_file"), state.get("task_file")):
+        if not path:
+            continue
+        p = Path(path)
+        if not p.is_absolute():
+            p = Path(root) / p
+        if p.exists():
+            return p.read_text().strip()
+    return ""
 
 
 # ---------- panes ----------
@@ -407,8 +450,58 @@ def herdr_agent_name(root, name):
     return (base or "pt-agent")[:32].rstrip("-_")
 
 
+def pane_agent_session(pane):
+    """Best-effort agent session id from herdr pane/agent metadata."""
+    for key in ("agent_session_id", "session_id", "agentSessionId", "sessionId"):
+        value = pane.get(key)
+        if value:
+            return str(value)
+    agent = pane.get("agent")
+    if isinstance(agent, dict):
+        for key in ("session_id", "sessionId", "id"):
+            value = agent.get(key)
+            if value:
+                return str(value)
+    pane_id = pane.get("pane_id")
+    if not pane_id:
+        return ""
+    for cmd in (("agent", "get", "--pane", pane_id), ("pane", "get", pane_id)):
+        try:
+            out = herdr(*cmd)
+        except Exception:
+            continue
+        obj = out.get("agent") if isinstance(out, dict) and isinstance(out.get("agent"), dict) else out
+        if isinstance(obj, dict):
+            for key in ("session_id", "sessionId", "id"):
+                value = obj.get(key)
+                if value:
+                    return str(value)
+    return ""
+
+
+def record_spawned_member(root, group, name, pane_id):
+    pane = {}
+    with contextlib.suppress(Exception):
+        pane = herdr("pane", "get", pane_id).get("pane", {})
+    with group_lock(root, group):
+        state = load_group(root, group)
+        member = state.get("members", {}).get(name)
+        if not member:
+            return
+        member["label"] = pane.get("label") or member_label(team_name(root), name) or ""
+        member["pane_id_last"] = pane_id
+        session_id = pane_agent_session(pane)
+        if session_id:
+            member["agent_session_id"] = session_id
+        status = pane.get("agent_status")
+        if status:
+            member["last_seen_status"] = status
+            member["last_seen_at"] = now()
+        save_group(root, state)
+
+
 def spawn(root, name, agent_type, project, anchor, split, model, prompt):
-    """Create a pane, start the member's CLI in it and send the boot prompt."""
+    """Create a pane, start the member's CLI in it and send the boot prompt. Returns pane_id."""
     team = team_name(root)
     label = member_label(team, name)
     if not label:
@@ -443,6 +536,7 @@ def spawn(root, name, agent_type, project, anchor, split, model, prompt):
                 f"started {name}, but could not send the boot prompt "
                 f"(herdr agent prompt exit {p.returncode})"
             )
+        return pane_id
     except Exception:
         if pane_id:
             with contextlib.suppress(Fail, json.JSONDecodeError, KeyError, TypeError):
@@ -516,6 +610,22 @@ def cmd_init(args):
     print("next: place pmo and the dashboard with `pt pmo`")
     for hint in methods_hints(root):
         print(f"methods: {hint} (see references/pm.md)")
+    # Detect dead active groups after reboot etc. Never auto-restart.
+    try:
+        rows = reconcile_state(root)
+    except Exception as e:
+        rows = []
+        print(f"warning: could not check group liveness: {e}")
+    dead = dead_member_rows(rows)
+    if dead:
+        groups = ", ".join(sorted({r["group"] for r in dead}))
+        print(f"warning: active members appear dead/missing (no auto-restart): {groups}")
+        for r in dead:
+            print(f"  - {r['group']} {r['member']}: {r['status']} ({r.get('reason') or r.get('agent_status') or 'unknown'})")
+        print("resume (explicit): pt.py reconcile  # details")
+        for g in sorted({r["group"] for r in dead}):
+            print(f"resume (explicit): pt.py resume {g} --dry-run")
+            print(f"resume (explicit): pt.py resume {g} --yes")
 
 
 def pm_pane(root, team):
@@ -632,11 +742,15 @@ def cmd_group_create(args):
                        "--no-focus")
             state["workspace"] = ws["workspace"]["workspace_id"]
             root_pane = ws["root_pane"]["pane_id"]
-            state["members"][name] = member(agent_type, workdir, model, root)
+            composed = f"group={g}\n{task}"
+            task_file = persist_task(root, g, name, composed, args.task_file)
+            state["task_file"] = task_file
+            state["members"][name] = member(agent_type, workdir, model, root, task_file)
             save_group(root, state)
         try:
-            spawn(root, name, agent_type, workdir, root_pane, "v", model,
-                  boot_prompt(root, name, "leader", f"group={g}\n{task}"))
+            pane_id = spawn(root, name, agent_type, workdir, root_pane, "v", model,
+                  boot_prompt(root, name, "leader", composed))
+            record_spawned_member(root, g, name, pane_id)
         except Fail:
             with group_lock(root, g):
                 herdr("workspace", "close", state["workspace"])
@@ -650,11 +764,14 @@ def cmd_group_create(args):
         print(f"group={g} workspace={state['workspace']} leader={name} workdir={workdir}")
 
 
-def member(agent_type, project, model, root):
-    return {
+def member(agent_type, project, model, root, task_file=""):
+    data = {
         "type": agent_type, "dir": str(project), "model": model or "",
         "active": True, "since": now(),
     }
+    if task_file:
+        data["task_file"] = task_file
+    return data
 
 
 def worker_anchor(root, g, state):
@@ -754,10 +871,15 @@ def cmd_worker(args):
                 workdir = make_worktree(root, f"{g}/{args.role}", branch, state["branch"])
                 extra += f"branch={branch} (merge into {state['branch']})\n"
             anchor, split = worker_anchor(root, g, state)
-        spawn(root, name, agent_type, workdir, anchor, split, model,
-              boot_prompt(root, name, "worker", extra + task))
+        composed = extra + task
+        task_file = persist_task(root, g, name, composed, args.task_file)
+        pane_id = spawn(root, name, agent_type, workdir, anchor, split, model,
+              boot_prompt(root, name, "worker", composed))
         with locked_group(root, g) as state:
-            state["members"][name] = member(agent_type, workdir, model, root)
+            state["members"][name] = member(agent_type, workdir, model, root, task_file)
+            if not state.get("task_file"):
+                state["task_file"] = task_file
+        record_spawned_member(root, g, name, pane_id)
         # A non-unique or unverified label must not be used as an anchor later.
         labeled(label, root)
         try:
@@ -1176,7 +1298,296 @@ def issue_section(root):
     return ["", f"ISSUES {len(rows)}", *lines]
 
 
-# ---------- dashboard ----------
+# ---------- reconcile / resume ----------
+
+RECONCILE_STATES = ("alive", "pane_missing", "agent_missing_or_dead", "workspace_missing", "label_conflict")
+
+
+def pane_is_alive(pane):
+    status = (pane or {}).get("agent_status")
+    if status in ("blocked", "working", "idle", "done"):
+        return True, status
+    if status in ("dead", "exited", "gone", "missing"):
+        return False, status or "dead"
+    # Unknown status but pane exists: treat as present but not confidently alive.
+    return False, status or "no_agent"
+
+
+def member_health(root, state, name, member, pane_list=None):
+    g = state["group"]
+    team = team_name(root)
+    label = member.get("label") or group_member_label(team, g, name)
+    pane = None
+    error = ""
+    if not label:
+        return {
+            "group": g, "member": name, "label": label or "", "status": "label_conflict",
+            "pane_id": "", "agent_status": "", "session_id": member.get("agent_session_id", ""),
+            "task_file": member.get("task_file", ""), "reason": "unrecognized member role",
+        }
+    try:
+        pane = labeled(label, root, pane_list)
+    except Fail as e:
+        return {
+            "group": g, "member": name, "label": label, "status": "label_conflict",
+            "pane_id": "", "agent_status": "", "session_id": member.get("agent_session_id", ""),
+            "task_file": member.get("task_file", ""), "reason": str(e),
+        }
+    if pane is None:
+        status = "workspace_missing" if state.get("workspace") and not Path(member.get("dir", state.get("workdir", root))).exists() else "pane_missing"
+        if state.get("workspace"):
+            # workspace missing is stronger signal than pane missing when dir is gone too
+            ws_dir = Path(member.get("dir", ""))
+            if ws_dir and not ws_dir.exists():
+                status = "workspace_missing"
+            else:
+                status = "pane_missing"
+        return {
+            "group": g, "member": name, "label": label, "status": status,
+            "pane_id": "", "agent_status": "gone", "session_id": member.get("agent_session_id", ""),
+            "task_file": member.get("task_file", ""), "reason": "no pane for label",
+        }
+    alive, agent_status = pane_is_alive(pane)
+    # A pane with no agent status is suspicious after reboot; treat as dead/missing agent.
+    if pane and not pane.get("agent_status") and not pane_agent_session(pane):
+        alive, agent_status = False, "no_agent"
+    result = "alive" if alive else "agent_missing_or_dead"
+    session_id = member.get("agent_session_id", "") or pane_agent_session(pane)
+    # Opportunistically remember metadata for future reconcile/resume.
+    member.setdefault("label", label)
+    member["pane_id_last"] = pane.get("pane_id", member.get("pane_id_last", ""))
+    if session_id:
+        member["agent_session_id"] = session_id
+    member["last_seen_status"] = agent_status
+    member["last_seen_at"] = now()
+    return {
+        "group": g, "member": name, "label": label, "status": result,
+        "pane_id": pane.get("pane_id", ""), "agent_status": agent_status,
+        "session_id": session_id, "task_file": member.get("task_file", ""),
+        "reason": "" if alive else f"agent_status={agent_status}",
+    }
+
+
+def reconcile_state(root, group=None, pane_list=None):
+    if pane_list is None:
+        try:
+            pane_list = panes()
+        except Exception:
+            pane_list = []
+    states = [load_group(root, group)] if group else all_groups(root)
+    rows = []
+    changed = []
+    for state in states:
+        if state.get("status") == "closed":
+            continue
+        with group_lock(root, state["group"]):
+            state = load_group(root, state["group"])
+            dirty = False
+            for name, member in state.get("members", {}).items():
+                if not member.get("active"):
+                    continue
+                row = member_health(root, state, name, member, pane_list)
+                rows.append(row)
+                dirty = True
+            if dirty:
+                # member_health may have refreshed metadata.
+                save_group(root, state)
+                changed.append(state["group"])
+    return rows
+
+
+def dead_member_rows(rows):
+    return [r for r in rows if r["status"] != "alive"]
+
+
+def print_reconcile(rows):
+    if not rows:
+        print("no active members")
+        return
+    for r in rows:
+        parts = [
+            f"group={r['group']}", f"member={r['member']}", f"status={r['status']}",
+            f"label={r['label'] or '-'}", f"pane={r['pane_id'] or '-'}",
+            f"agent={r['agent_status'] or '-'}",
+        ]
+        if r.get("session_id"):
+            parts.append(f"session={r['session_id']}")
+        if r.get("task_file"):
+            parts.append(f"task={r['task_file']}")
+        if r.get("reason"):
+            parts.append(f"reason={r['reason']}")
+        print(" ".join(parts))
+    dead = dead_member_rows(rows)
+    if dead:
+        groups = sorted({r["group"] for r in dead})
+        print("")
+        print("resume candidates (explicit only; no auto-restart):")
+        for g in groups:
+            print(f"  pt.py resume {g} --dry-run")
+            print(f"  pt.py resume {g} --yes")
+    else:
+        print("")
+        print("all active members are alive")
+
+
+def cmd_reconcile(args):
+    require_herdr()
+    root = project_root()
+    rows = reconcile_state(root, args.group)
+    print_reconcile(rows)
+
+
+def cmd_doctor(args):
+    # Alias with the same behavior.
+    cmd_reconcile(args)
+
+
+def workspace_exists_for_group(state):
+    ws = state.get("workspace")
+    if not ws:
+        return False
+    try:
+        return any(w.get("workspace_id") == ws for w in herdr("workspace", "list").get("workspaces", []))
+    except Exception:
+        return False
+
+
+def resume_anchor(root, state):
+    """Anchor for resumed members: leader pane if alive, else workspace root pane, else fail."""
+    team = team_name(root)
+    g = state["group"]
+    # prefer existing leader pane
+    leader_name = f"{g}-leader"
+    leader = state.get("members", {}).get(leader_name, {})
+    leader_label = leader.get("label") or role_label(team, "leader", g)
+    pane = None
+    with contextlib.suppress(Exception):
+        pane = labeled(leader_label, root)
+    if pane:
+        return pane["pane_id"], "v", "leader-pane"
+    ws = state.get("workspace")
+    if ws:
+        try:
+            for w in herdr("workspace", "list").get("workspaces", []):
+                if w.get("workspace_id") == ws:
+                    root_pane = w.get("root_pane_id") or w.get("root_pane")
+                    if isinstance(root_pane, dict):
+                        root_pane = root_pane.get("pane_id")
+                    if root_pane:
+                        return root_pane, "v", "workspace-root"
+        except Exception:
+            pass
+    raise Fail(
+        f"group {g} has no live leader pane and no reusable workspace; "
+        f"recreate the group or restore the workspace manually"
+    )
+
+
+def cmd_resume(args):
+    require_herdr()
+    root = project_root()
+    state = load_group(root, args.group)
+    if state.get("status") in FINISHED:
+        raise Fail(f"group {args.group} is {state['status']}")
+    pane_list = panes()
+    rows = []
+    for name, member in state.get("members", {}).items():
+        if not member.get("active"):
+            continue
+        if args.member and name != args.member:
+            continue
+        rows.append(member_health(root, state, name, member, pane_list))
+    if args.member and not rows:
+        raise Fail(f"{args.member} is not an active member of {args.group}")
+    dead = [r for r in rows if r["status"] != "alive"]
+    if not dead:
+        print("no members to resume")
+        return
+    # Safety: refuse ambiguous/conflicting targets.
+    conflicts = [r for r in dead if r["status"] == "label_conflict"]
+    if conflicts:
+        details = "; ".join(f"{r['member']}: {r['reason']}" for r in conflicts)
+        raise Fail(f"cannot resume because labels conflict: {details}")
+    missing_workspace = [r for r in dead if r["status"] == "workspace_missing"]
+    if missing_workspace and not args.recreate_workspace:
+        names = ", ".join(r["member"] for r in missing_workspace)
+        raise Fail(
+            f"workspace/workdir missing for: {names}. "
+            f"Restore the workdir/workspace or rerun with --recreate-workspace"
+        )
+    plan = []
+    for r in dead:
+        member = state["members"][r["member"]]
+        task_file = member.get("task_file") or state.get("task_file")
+        task = task_text_from_state(root, state, r["member"])
+        if not task:
+            raise Fail(f"no saved task/prompt found for {r['member']} (task_file={task_file or '-'})")
+        plan.append((r, member, task, task_file))
+    print("resume plan:")
+    for r, member, _task, task_file in plan:
+        print(
+            f"  - {r['member']} type={member.get('type','')} model={member.get('model','') or '-'} "
+            f"dir={member.get('dir','')} task={task_file} status={r['status']}"
+        )
+    if not args.yes:
+        print("dry-run only. Re-run with --yes to start these members. Existing live members are never restarted.")
+        return
+
+    # Recreate workspace if requested and missing.
+    if args.recreate_workspace and not workspace_exists_for_group(state):
+        workdir = Path(state.get("workdir") or root)
+        workdir.mkdir(parents=True, exist_ok=True)
+        ws = herdr("workspace", "create", "--label", f"{state['group']}: {state.get('mission','')}"[:60],
+                   "--cwd", str(workdir), "--no-focus")
+        state["workspace"] = ws["workspace"]["workspace_id"]
+        save_group(root, state)
+        print(f"recreated workspace={state['workspace']}")
+
+    # Resume leader first when needed so workers can anchor below it.
+    plan.sort(key=lambda item: (0 if item[0]["member"].endswith("-leader") else 1, item[0]["member"]))
+    for r, member, task, task_file in plan:
+        name = r["member"]
+        # Re-check liveness just before spawn.
+        latest = load_group(root, args.group)
+        latest_member = latest.get("members", {}).get(name, {})
+        if not latest_member.get("active"):
+            print(f"skip {name}: no longer active")
+            continue
+        health = member_health(root, latest, name, latest_member, panes())
+        if health["status"] == "alive":
+            save_group(root, latest)
+            print(f"skip {name}: already alive")
+            continue
+        if health["status"] == "label_conflict":
+            raise Fail(f"cannot resume {name}: {health['reason']}")
+        agent_type = latest_member.get("type") or "opencode"
+        model = launch_model(agent_type, latest_member.get("model") or None)
+        project = Path(latest_member.get("dir") or latest.get("workdir") or root)
+        if not project.exists():
+            if args.recreate_workspace:
+                project.mkdir(parents=True, exist_ok=True)
+            else:
+                raise Fail(f"workdir missing for {name}: {project}")
+        anchor, split, anchor_kind = resume_anchor(root, latest)
+        extra = f"group={args.group}\n"
+        if name.endswith("-leader"):
+            role = "leader"
+        else:
+            role = "worker"
+            prefix = f"{args.group}-wk-"
+            extra += f"role={name[len(prefix):] if name.startswith(prefix) else name}\n"
+        prompt = boot_prompt(root, name, role, extra + task)
+        pane_id = spawn(root, name, agent_type, project, anchor, split, model, prompt)
+        latest = load_group(root, args.group)
+        m = latest["members"][name]
+        m["task_file"] = task_file or m.get("task_file", "")
+        m["active"] = True
+        save_group(root, latest)
+        record_spawned_member(root, args.group, name, pane_id)
+        print(f"resumed {name} pane={pane_id} anchor={anchor_kind}")
+    print("resume done")
+
+
 
 
 def snapshot(root):
@@ -1650,6 +2061,16 @@ def main():
     p.add_argument("--watch", action="store_true")
     p.add_argument("--interval", type=float, default=10)
     p.add_argument("--no-ui", action="store_true", help="with --watch: do not start the Report UI")
+    p = add("reconcile", cmd_reconcile, "check active group/member liveness and show resume candidates (no auto-restart)")
+    p.add_argument("group", nargs="?")
+    p = add("doctor", cmd_doctor, "alias of reconcile")
+    p.add_argument("group", nargs="?")
+    p = add("resume", cmd_resume, "explicitly restart dead members from saved task/prompt (no auto-restart)")
+    p.add_argument("group")
+    p.add_argument("--member", help="resume only this member")
+    p.add_argument("--all", action="store_true", help="resume all dead active members (default when --member is omitted)")
+    p.add_argument("--recreate-workspace", action="store_true", help="recreate missing workspace/workdir when safe")
+    p.add_argument("--yes", action="store_true", help="actually start members; without this, show dry-run plan only")
     p = add("ui", cmd_ui, "serve the Report UI (read-only pages of .project-team/) until Ctrl+C")
     p.add_argument("--port", type=int, help="only this port; default: fixed per project, next free if busy")
     help_text = "pm: register files or folders for the user to view in the Report UI"
