@@ -28,7 +28,7 @@ User contact. Decides and executes squad create/continue/close. Does not impleme
 | Different goals | new squad |
 
 - For a user-raised problem not handled now, ask pmo to record it (`[request]`).
-- For GitHub issue registration requested by user: ask pmo for preview; show destination/body to user; get approval; then ask pmo to post, quoting user verbatim.
+- For GitHub issue registration requested by user: ask pmo for preview; show destination/body to user; get approval; then ask pmo to post, quoting user verbatim (posting automatically closes the local `HJ-N` and ends local tracking).
 - No squad-count limit. If missions touch same files, order them or combine.
 
 ## Create a squad
@@ -51,7 +51,6 @@ Use `--no-worktree` for no-code missions. Pick lead model by difficulty; omit `-
 - While waiting for user, lead sets `--waiting-user`; lead clears it after answer.
 - On `[auto-monitor]`, inspect with `hj dashboard` and `herdr agent read` (or `herdr pane list`). If blocked on permission/question prompt, tell user which herdr pane/workspace is waiting.
 - If a PR addressing an issue was closed without merge, tell pmo.
-- If pmo reports a closed issue's GitHub issue remains open, tell user; close on GitHub only on explicit user instruction.
 
 ## Artifacts for user viewing
 

@@ -110,7 +110,7 @@ Read this before you use the skill. It starts several coding agents that act on 
 - `hj.py` starts agents with `herdr agent start`, sends messages with `herdr agent prompt`, and creates, renames and closes herdr panes and workspaces. It does not install a background service or write agent hooks into your projects.
 - For Antigravity agents, if the project is already in `trustedWorkspaces` of the Antigravity CLI settings, `hj.py` adds the squad's worktree to that list.
 - `hj.py` creates git worktrees and branches and edits `.git/info/exclude`.
-- `hj.py issue github` only previews unless `--yes` is given; with `--yes` it creates a GitHub issue.
+- `hj.py issue github` only previews unless `--yes` is given; with `--yes` it creates a GitHub issue and automatically closes the local issue.
 
 **Report UI**
 

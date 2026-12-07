@@ -87,7 +87,12 @@ STATUS_LABELS = {
     "closed": "📦 Closed",
 }
 FINISHED = ("done", "aborted", "closed")
-CLOSED_REASONS = {"resolved": "Resolved", "dropped": "Dropped", "github_closed": "Closed on GitHub"}
+CLOSED_REASONS = {
+    "resolved": "Resolved",
+    "dropped": "Dropped",
+    "github": "Moved to GitHub",
+    "github_closed": "Closed on GitHub",
+}
 DATE_DIR = re.compile(r"\d{4}-\d{2}-\d{2}")
 MERMAID_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*mermaid\b", re.MULTILINE | re.IGNORECASE)
 
@@ -914,19 +919,28 @@ class Handler(BaseHTTPRequestHandler):
         if not issues:
             return note("No issues")
         out = []
-        for title, chosen in (("Open", [i for i in issues if i.get("status") != "closed"]),
-                              ("Closed", [i for i in issues if i.get("status") == "closed"])):
+        for title, chosen in (("Open", [i for i in issues if i.get("status") == "open"]),
+                              ("Closed", [i for i in issues if i.get("status") != "open"])):
             rows = []
             for i in sorted(chosen, key=lambda i: i.get("id") if isinstance(i.get("id"), int) else 0, reverse=True):
                 github = i.get("github") if isinstance(i.get("github"), dict) else None
-                if i.get("status") == "closed":
-                    state = CLOSED_REASONS.get(str(i.get("closed_reason")), str(i.get("closed_reason") or ""))
-                    if i.get("closed_note"):
-                        state += f" ({i['closed_note']})"
-                elif github:
-                    state = f"GitHub {github.get('repo', '')}#{github.get('number', '')}"
-                else:
+                status = i.get("status")
+                if status == "open":
                     state = "Open"
+                else:
+                    if status == "closed":
+                        state = CLOSED_REASONS.get(str(i.get("closed_reason")), str(i.get("closed_reason") or ""))
+                    elif status == "github":
+                        state = CLOSED_REASONS["github"]
+                    else:
+                        state = str(status or "")
+                    extras = []
+                    if github:
+                        extras.append(f"{github.get('repo', '')}#{github.get('number', '')}")
+                    if i.get("closed_note"):
+                        extras.append(str(i["closed_note"]))
+                    if extras:
+                        state += f" ({', '.join(extras)})"
                 detail = str(i.get("detail") or "")
                 summary = esc(i.get("title", ""))
                 cell = (f"<details><summary>{summary}</summary><pre class='wrap'>{esc(detail)}</pre></details>"
