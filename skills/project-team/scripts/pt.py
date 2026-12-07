@@ -202,36 +202,71 @@ def member_label(team, member_name):
 
 
 @contextlib.contextmanager
+def _file_lock(path, *, blocking=True, busy_message="already locked by another pt process"):
+    """Hold an exclusive flock on path for the block.
+
+    With blocking=False, a lock already held fails at once with Fail(busy_message).
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as lock_file:
+        operation = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
+        try:
+            fcntl.flock(lock_file.fileno(), operation)
+        except BlockingIOError as e:
+            raise Fail(busy_message) from e
+        yield
+
+
+def hashed_lock_path(root, kind, key):
+    """Lock file for one logical name: pmo/<kind>-locks/<sha256(key)>.lock."""
+    return (
+        data_dir(root) / "pmo" / f"{kind}-locks"
+        / (hashlib.sha256(key.encode("utf-8")).hexdigest() + ".lock")
+    )
+
+
+@contextlib.contextmanager
 def role_lock(root, label):
     """Serialize claims for one logical team/group role across pt processes."""
-    lock_dir = data_dir(root) / "pmo" / "role-locks"
-    lock_dir.mkdir(parents=True, exist_ok=True)
-    lock_name = hashlib.sha256(label.encode("utf-8")).hexdigest() + ".lock"
-    lock_path = lock_dir / lock_name
-    lock_file = lock_path.open("a")
-    try:
-        try:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as e:
-            raise Fail(f"role {label!r} is already being claimed by another pt process") from e
+    with _file_lock(
+        hashed_lock_path(root, "role", label),
+        blocking=False,
+        busy_message=f"role {label!r} is already being claimed by another pt process",
+    ):
         yield
-    finally:
-        try:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-        finally:
-            lock_file.close()
 
 
 @contextlib.contextmanager
 def group_lock(root, group):
     """Serialize updates to one group's state across pt processes."""
-    lock_dir = data_dir(root) / "pmo" / "group-locks"
-    lock_dir.mkdir(parents=True, exist_ok=True)
-    lock_name = hashlib.sha256(group.encode("utf-8")).hexdigest() + ".lock"
-    lock_path = lock_dir / lock_name
-    with lock_path.open("a") as lock_file:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+    with _file_lock(hashed_lock_path(root, "group", group)):
         yield
+
+
+@contextlib.contextmanager
+def group_state(root, group):
+    """Read-only snapshot of one group, taken under its lock (nothing is saved)."""
+    with group_lock(root, group):
+        yield load_group(root, group)
+
+
+@contextlib.contextmanager
+def locked_group(root, group, *, save=True):
+    """Load one group under its lock and save it on normal exit, unless save is false."""
+    with group_lock(root, group):
+        state = load_group(root, group)
+        yield state
+        if save:
+            save_group(root, state)
+
+
+def deactivate_member(root, group, name):
+    """Mark a member inactive, if it is still in the group state."""
+    with group_lock(root, group):
+        state = load_group(root, group)
+        if name in state["members"]:
+            state["members"][name]["active"] = False
+            save_group(root, state)
 
 
 def pane_project_root(pane, label):
@@ -701,8 +736,7 @@ def cmd_worker(args):
         raise Fail("the request in --task-file is empty")
     label = role_label(team_name(root), f"wk-{args.role}", g)
     with role_lock(root, label):
-        with group_lock(root, g):
-            state = load_group(root, g)
+        with group_state(root, g) as state:
             if state["status"] in FINISHED:
                 raise Fail(f"group {g} is {state['status']}")
             if state["members"].get(name, {}).get("active"):
@@ -722,10 +756,8 @@ def cmd_worker(args):
             anchor, split = worker_anchor(root, g, state)
         spawn(root, name, agent_type, workdir, anchor, split, model,
               boot_prompt(root, name, "worker", extra + task))
-        with group_lock(root, g):
-            state = load_group(root, g)
+        with locked_group(root, g) as state:
             state["members"][name] = member(agent_type, workdir, model, root)
-            save_group(root, state)
         # A non-unique or unverified label must not be used as an anchor later.
         labeled(label, root)
         try:
@@ -756,17 +788,14 @@ def cmd_release(args):
     if not label:
         raise Fail(f"{name} is not a valid member role")
     with role_lock(root, label):
-        with group_lock(root, args.group):
-            state = load_group(root, args.group)
+        with group_state(root, args.group) as state:
             if name not in state["members"]:
                 raise Fail(f"{name} is not a member")
         ok = despawn(root, f"{args.group}-leader", name, args.force)
         if not ok and labeled(label, root):
             raise Fail(f"could not stop {name}. Check that it is idle; use --force if needed")
-        with group_lock(root, args.group):
-            state = load_group(root, args.group)
+        with locked_group(root, args.group) as state:
             state["members"][name]["active"] = False
-            save_group(root, state)
     print(f"stopped {name} (the worktree and branch remain)")
 
 
@@ -781,88 +810,95 @@ def dirty_dirs(state):
     return dirty
 
 
-def cmd_close(args):
-    require_herdr()
-    root = project_root()
-    with group_lock(root, args.group):
-        state = load_group(root, args.group)
-        if not args.force:
-            if state["status"] not in FINISHED:
-                raise Fail(f"status is {state['status']}. Set it to done or aborted before closing")
-            # A shared workdir (no worktree) holds the user's own changes too.
-            dirty = dirty_dirs(state) if state["branch"] else []
-            if dirty:
-                raise Fail("there are uncommitted changes:\n" + "\n".join(dirty))
-    left = []
-    # Workers first, the leader last.
-    with group_lock(root, args.group):
-        state = load_group(root, args.group)
+def ensure_closable(root, args):
+    """Refuse a group that is unfinished or, for a worktree group, has uncommitted changes."""
+    with group_state(root, args.group) as state:
+        if args.force:
+            return
+        if state["status"] not in FINISHED:
+            raise Fail(f"status is {state['status']}. Set it to done or aborted before closing")
+        # A shared workdir (no worktree) holds the user's own changes too.
+        dirty = dirty_dirs(state) if state["branch"] else []
+        if dirty:
+            raise Fail("there are uncommitted changes:\n" + "\n".join(dirty))
+
+
+def stop_members(root, group):
+    """Stop active members, workers first and the leader last. Returns those still running."""
+    with group_state(root, group) as state:
         names = sorted(state["members"], key=lambda n: n.endswith("-leader"))
+    left = []
     for name in names:
-        with group_lock(root, args.group):
-            state = load_group(root, args.group)
+        with group_state(root, group) as state:
             active = state["members"].get(name, {}).get("active")
         if not active:
             continue
-        label = group_member_label(team_name(root), args.group, name)
+        label = group_member_label(team_name(root), group, name)
         if not label:
             left.append(name)
             continue
         with role_lock(root, label):
             # A member whose pane is already gone cannot block the close.
             if despawn(root, "pm", name, True) or not labeled(label, root):
-                with group_lock(root, args.group):
-                    state = load_group(root, args.group)
-                    if name in state["members"]:
-                        state["members"][name]["active"] = False
-                        save_group(root, state)
+                deactivate_member(root, group, name)
             else:
                 left.append(name)
+    return left
+
+
+def cmd_close(args):
+    require_herdr()
+    root = project_root()
+    ensure_closable(root, args)
+    left = stop_members(root, args.group)
     if left:
         raise Fail("members that cannot be stopped: " + ", ".join(left))
-    with group_lock(root, args.group):
-        state = load_group(root, args.group)
-        ws = state.get("workspace")
-    if ws and any(w["workspace_id"] == ws for w in herdr("workspace", "list")["workspaces"]):
-        herdr("workspace", "close", ws)
-    with group_lock(root, args.group):
-        state = load_group(root, args.group)
+    with group_state(root, args.group) as state:
+        workspace = state.get("workspace")
+    if workspace and any(w["workspace_id"] == workspace for w in herdr("workspace", "list")["workspaces"]):
+        herdr("workspace", "close", workspace)
+    with locked_group(root, args.group) as state:
         state["status"] = "closed"
-        save_group(root, state)
     print(f"closed {args.group} (the worktrees and branches remain)")
+
+
+def state_changes_requested(args):
+    """Whether the options ask for any state change (and so the file must be rewritten)."""
+    return any(
+        v is not None
+        for v in (args.status, args.goal_add, args.goal_done, args.goal_undone, args.note,
+                  args.waiting_user, args.report)
+    )
+
+
+def apply_state_changes(state, args):
+    """Apply the state options to state; fails before anything is saved."""
+    if args.status:
+        state["status"] = args.status
+    if args.goal_add:
+        state["goals"] += [{"text": t, "done": False} for t in args.goal_add]
+    for numbers, done in ((args.goal_done, True), (args.goal_undone, False)):
+        for n in numbers or []:
+            if not 1 <= n <= len(state["goals"]):
+                raise Fail(f"goal {n} does not exist")
+            state["goals"][n - 1]["done"] = done
+    if args.note is not None:
+        state["note"] = args.note
+    if args.waiting_user is not None:
+        state["waiting_on_user"] = args.waiting_user
+    if args.report:
+        state["reports"].append(args.report)
+    if args.status == "done":
+        open_goals = [i for i, g in enumerate(state["goals"], 1) if not g["done"]]
+        if open_goals or not state["goals"]:
+            raise Fail(f"cannot set done. Unmet goals: {open_goals or 'no goals set'}")
 
 
 def cmd_state(args):
     root = project_root()
-    with group_lock(root, args.group):
-        state = load_group(root, args.group)
-        if args.status:
-            state["status"] = args.status
-        if args.goal_add:
-            state["goals"] += [{"text": t, "done": False} for t in args.goal_add]
-        for numbers, done in ((args.goal_done, True), (args.goal_undone, False)):
-            for n in numbers or []:
-                if not 1 <= n <= len(state["goals"]):
-                    raise Fail(f"goal {n} does not exist")
-                state["goals"][n - 1]["done"] = done
-        if args.note is not None:
-            state["note"] = args.note
-        if args.waiting_user is not None:
-            state["waiting_on_user"] = args.waiting_user
-        if args.report:
-            state["reports"].append(args.report)
-        if args.status == "done":
-            open_goals = [i for i, g in enumerate(state["goals"], 1) if not g["done"]]
-            if open_goals or not state["goals"]:
-                raise Fail(f"cannot set done. Unmet goals: {open_goals or 'no goals set'}")
-        changed = any(
-            v is not None
-            for v in (args.status, args.goal_add, args.goal_done, args.goal_undone, args.note,
-                      args.waiting_user, args.report)
-        )
-        if changed:
-            save_group(root, state)
-        print(json.dumps(state, ensure_ascii=False, indent=2))
+    with locked_group(root, args.group, save=state_changes_requested(args)) as state:
+        apply_state_changes(state, args)
+    print(json.dumps(state, ensure_ascii=False, indent=2))
 
 
 def cmd_report_path(args):
@@ -926,10 +962,7 @@ def load_issues(root):
 @contextlib.contextmanager
 def issues_lock(root):
     """Hold across load_issues .. save_issues; never across a gh call."""
-    path = issues_path(root).with_suffix(".lock")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
+    with _file_lock(issues_path(root).with_suffix(".lock")):
         yield
 
 
