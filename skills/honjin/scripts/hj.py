@@ -2064,7 +2064,9 @@ def main():
     p.add_argument("--member", help="resume only this member")
     p.add_argument("--all", action="store_true", help="resume all dead active members (default when --member is omitted)")
     p.add_argument("--recreate-workspace", action="store_true", help="recreate missing herdr workspace/workdir when safe")
-    p.add_argument("--yes", action="store_true", help="actually start members; without this, show dry-run plan only")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="show resume plan without starting members (default when --yes is omitted)")
+    mode.add_argument("--yes", action="store_true", help="actually start members; without this, show dry-run plan only")
     p = add("ui", cmd_ui, "serve the Report UI (read-only pages of .honjin/) until Ctrl+C")
     p.add_argument("--port", type=int, help="only this port; default: fixed per project, next free if busy")
     help_text = "pm: register files or folders for the user to view in the Report UI"
