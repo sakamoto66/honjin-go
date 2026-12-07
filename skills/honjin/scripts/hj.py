@@ -1036,7 +1036,6 @@ def cmd_report_path(args):
 # ---------- issues ----------
 
 # Problems outside the running missions. `hj issue` is the only writer of this file.
-ISSUE_ICONS = {"open": "📝"}
 CLOSE_REASONS = ("resolved", "dropped")
 LOCAL_PATH = re.compile(r"/(?:home|Users|tmp|root|mnt|private|var/folders)/|~[/\\]|\b[A-Za-z]:[\\/]")
 SECRET_WORD = re.compile(
@@ -1166,7 +1165,7 @@ def cmd_issue_add(args):
 def cmd_issue_list(args):
     issues = load_issues(project_root())["issues"]
     if not args.all:
-        issues = [i for i in issues if i["status"] in ISSUE_ICONS]
+        issues = [i for i in issues if i["status"] == "open"]
     if args.json:
         print(json.dumps(issues, ensure_ascii=False, indent=2))
         return
@@ -1253,19 +1252,16 @@ def cmd_issue_github(args):
 def issue_section(root):
     """Dashboard lines for unresolved issues; reads the file only, never calls gh."""
     try:
-        rows = []
-        for i in load_issues(root)["issues"]:
-            status = i["status"]
-            if status not in ISSUE_ICONS:
-                continue
-            rows.append((f"  {issue_ref(i['id'])} {ISSUE_ICONS[status]} {status}", str(i["title"])))
+        lines = [
+            f"  {issue_ref(i['id']):<6} {i['title']}"
+            for i in load_issues(root)["issues"]
+            if i["status"] == "open"
+        ]
     except (Fail, OSError, KeyError, TypeError, AttributeError):
         return ["", "Cannot read the issue list: pmo/issues.json"]
-    if not rows:
+    if not lines:
         return []
-    widest = max(text_width(prefix) for prefix, _ in rows)
-    lines = [f"{p}{' ' * (widest - text_width(p) + 3)}{title}" for p, title in rows]
-    return ["", f"ISSUES {len(rows)}", *lines]
+    return ["", f"ISSUES {len(lines)}", *lines]
 
 
 # ---------- reconcile / resume ----------
