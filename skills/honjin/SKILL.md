@@ -111,7 +111,7 @@ It serves only `.honjin/` and registered artifacts. Dot-names are never served. 
 - Local issue IDs are `HJ-N` (never `#N` except real GitHub issues/PRs). Use this in PR titles/bodies/comments, commits, and `hj issue github` title/body. Pass only the number to `hj issue`.
 - Handle problems inside the current mission inside that squad. Record out-of-mission problems with pmo (`hj issue`).
 - When a PR addresses an issue, close the issue when the PR is opened (lead reports to pmo; pmo closes). Do not close partially addressed issues.
-- Register on GitHub only when the user picks an issue and asks. Show content and get approval first (external side effect). Do not include secrets/personal info/local absolute paths/cookie-token values.
+- Register on GitHub only when the user picks an issue and asks. Show content and get approval first (external side effect). Do not include secrets/personal info/local absolute paths/cookie-token values. Once created on GitHub, the local `HJ-N` is automatically closed and is no longer tracked or synced locally.
 
 ## Operating rules
 

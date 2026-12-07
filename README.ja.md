@@ -110,7 +110,7 @@ python3 "<skill-folder>/scripts/hj.py" ui [--port N]
 - `hj.py` は、herdr の pane と workspace を作成、改名、終了し、`herdr agent start` でエージェントを起動し、`herdr agent prompt` でメッセージを送ります。バックグラウンドサービスをインストールしたり、プロジェクトに agent の hook を書き込んだりはしません。
 - Antigravity のエージェントでは、プロジェクトが Antigravity CLI の設定の `trustedWorkspaces` にすでに含まれる場合、`hj.py` は squad の worktree もそのリストに追加します。
 - `hj.py` は、git の worktree とブランチを作り、`.git/info/exclude` を編集します。
-- `hj.py issue github` は、`--yes` がなければプレビューだけです。`--yes` を付けると GitHub issue を作成します。
+- `hj.py issue github` は、`--yes` がなければプレビューだけです。`--yes` を付けると GitHub issue を作成し、ローカル issue を自動でクローズします。
 
 **Report UI**
 
