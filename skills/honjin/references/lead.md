@@ -73,6 +73,7 @@ hj release <squad> <role>
 ```
 5. After `hj state <squad> --report <path> --status done`, send pm `[report]`. For interruption/failure set `aborted` and report same form.
    - If user should view something outside `.honjin/` (HTML report, screenshots, generated site), name it with path in report; pm decides whether to register via `hj artifact`.
+   - For missions with a PR, the squad remains active after `--status done` until `pm` closes it so follow-up fixes can continue in the same squad; when resuming work, set status back to `working` (`hj state <squad> --status working`).
 
 ## Escalation
 

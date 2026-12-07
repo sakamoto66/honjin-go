@@ -24,7 +24,7 @@ User contact. Decides and executes squad create/continue/close. Does not impleme
 |---|---|
 | Question, short read-only check, status explanation | pm handles |
 | Work that changes things, long investigation | create/use a squad |
-| Follow-up with same mission goals | continue same squad |
+| Follow-up with same mission goals (including PR review/additional fixes) | continue same squad |
 | Different goals | new squad |
 
 - For a user-raised problem not handled now, ask pmo to record it (`[request]`).
@@ -72,7 +72,10 @@ hj artifact remove <number>
 
 1. Read lead report; verify each goal's evidence, not-verified items, and PR state. Spot-check important points. Send back if missing.
 2. Report result and decisions needed to user. User merges.
-3. pm decides close vs continue. Close with `hj close <squad>` and tell user. It stops on unfinished/uncommitted work; use `--force` only after telling user impact and getting approval.
+3. Close timing depends on whether the mission has a PR:
+   - **Missions with a PR**: Do not auto-close (`hj close <squad>`) when a PR is opened. Keep the squad active so PR review responses, CI adjustments, and additional fixes continue in the same squad. Run `hj close <squad>` and tell the user only after the PR is merged (or closed), or after the user explicitly instructs completion/close.
+   - **Missions without a PR** (e.g. investigation-only, no code changes): After verifying completion, pm decides close vs continue; close with `hj close <squad>` and tell the user.
+   - `hj close <squad>` stops on unfinished/uncommitted work; use `--force` only after telling user impact and getting approval.
 4. Abort: send `[abort]` via `hj send <squad>-lead`, get report of done/not done, then close after state is `aborted`.
 
 Worktrees and branches remain after close. Delete only when user asks.
