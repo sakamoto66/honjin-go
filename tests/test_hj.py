@@ -335,6 +335,42 @@ class OpenCodeModel(Launch):
         self.assertEqual(prompt[4], "boot")
 
 
+class AntigravitySettings(unittest.TestCase):
+    def test_trust_antigravity_is_removed(self):
+        self.assertFalse(hasattr(hj, "trust_antigravity"))
+
+    def test_spawn_antigravity_does_not_modify_settings_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "project"
+            wt_home = base / "wt"
+            worktree = wt_home / "sec" / "impl"
+            app_dir = base / "agy-app"
+            root.mkdir()
+            worktree.mkdir(parents=True)
+            app_dir.mkdir()
+            settings_path = app_dir / "settings.json"
+            original = json.dumps({"trustedWorkspaces": [str(root)]}, indent=2) + "\n"
+            settings_path.write_text(original)
+
+            def fake_herdr(*args):
+                if args[:2] == ("pane", "split"):
+                    return {"pane": {"pane_id": "p9", "cwd": str(worktree)}}
+                return {}
+
+            def fake_run(cmd, **kwargs):
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with mock.patch.dict(os.environ, {"ANTIGRAVITY_APP_DATA_DIR": str(app_dir)}), \
+                    mock.patch.object(hj, "WT_HOME", wt_home), \
+                    mock.patch.object(hj, "herdr", side_effect=fake_herdr), \
+                    mock.patch.object(hj, "run", side_effect=fake_run):
+                hj.spawn(root, "sec-wk-impl", "antigravity", worktree, "p0", "v", None, "boot")
+
+            self.assertEqual(settings_path.read_text(), original)
+            self.assertEqual(json.loads(settings_path.read_text()), {"trustedWorkspaces": [str(root)]})
+
+
 class PaneRoles(unittest.TestCase):
     def test_project_root_at_resolves_git_worktree(self):
         git_dir = subprocess.CompletedProcess([], 0, "/workspace/project/.git\n", "")

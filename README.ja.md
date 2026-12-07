@@ -113,7 +113,7 @@ npx skills add sakamoto66/honjin-skill -g
 npx skills remove honjin -g
 ```
 
-スキルを削除しても、実行中に加えた変更は元に戻りません。`trustedWorkspaces` への追記、worktree とブランチ（`~/.honjin-wt/`）、`.honjin/`、`.git/info/exclude` の行は残ります。[権限と安全上の注意](#権限と安全上の注意)を参照してください。
+スキルを削除しても、実行中に加えた変更は元に戻りません。worktree とブランチ（`~/.honjin-wt/`）、`.honjin/`、`.git/info/exclude` の行は残ります。[権限と安全上の注意](#権限と安全上の注意)を参照してください。
 
 ## 使い方
 
@@ -181,7 +181,7 @@ python3 "<skill-folder>/scripts/hj.py" ui [--port N]
 ### スクリプトが端末に加える変更
 
 - `hj.py` は、herdr の pane と workspace を作成、改名、終了し、`herdr agent start` でエージェントを起動し、`herdr agent prompt` でメッセージを送ります。バックグラウンドサービスをインストールしたり、プロジェクトに agent の hook を書き込んだりはしません。
-- Antigravity のエージェントでは、プロジェクトが Antigravity CLI の設定の `trustedWorkspaces` にすでに含まれる場合、`hj.py` は squad の worktree もそのリストに追加します。
+- `hj.py` はエージェント CLI の設定ファイル（Antigravity CLI の設定等）を変更しません。worktree の信頼設定は CLI の通常プロンプトやユーザー自身の設定に委ねます。
 - `hj.py` は、git の worktree とブランチを作り、`.git/info/exclude` を編集します。
 - `hj.py issue github` は、`--yes` がなければプレビューだけです。`--yes` を付けると GitHub issue を作成し、ローカル issue を自動でクローズします。
 
