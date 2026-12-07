@@ -708,6 +708,22 @@ def make_worktree(root, rel, branch, base):
     return path
 
 
+def squad_branch_base(root):
+    """Choose the current branch's upstream, local branch, or detached HEAD."""
+    branch = git(["symbolic-ref", "--quiet", "--short", "HEAD"], root, check=False)
+    if branch.returncode != 0:
+        return "HEAD"
+    upstream = git(
+        ["rev-parse", "--symbolic-full-name", "@{upstream}"],
+        root,
+        check=False,
+    )
+    upstream_ref = upstream.stdout.strip()
+    if upstream.returncode == 0 and upstream_ref.startswith("refs/remotes/"):
+        return upstream_ref
+    return branch.stdout.strip()
+
+
 def cmd_squad_create(args):
     require_herdr()
     root = project_root()
@@ -735,7 +751,8 @@ def cmd_squad_create(args):
             }
             if is_git(root) and not args.no_worktree:
                 branch = f"hj/{s}/main"
-                state["workdir"] = str(make_worktree(root, f"{s}/main", branch, args.base))
+                base = args.base if args.base is not None else squad_branch_base(root)
+                state["workdir"] = str(make_worktree(root, f"{s}/main", branch, base))
                 state["branch"] = branch
             workdir = Path(state["workdir"])
             ws = herdr("workspace", "create", "--label", f"{s}: {args.mission}"[:60], "--cwd", str(workdir),
@@ -2003,7 +2020,10 @@ def main():
     p.add_argument("--mission", required=True, help="mission name")
     p.add_argument("--goal", action="append", required=True, help="goal, with how to verify it; repeatable")
     p.add_argument("--task-file", required=True)
-    p.add_argument("--base", default="HEAD", help="start point of the squad branch")
+    p.add_argument(
+        "--base",
+        help="start point of the squad branch (default: current upstream, else local branch or HEAD when detached)",
+    )
     p.add_argument("--no-worktree", action="store_true", help="mission that changes no code")
     launch_options(p)
     p = add("worker", cmd_worker, "lead: start a worker")

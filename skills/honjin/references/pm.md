@@ -41,6 +41,7 @@ hj squad-create abc --mission "Improve the sign-in screen" \
   --goal "… (how to verify)" --goal "…" --task-file <path> \
   [--base <start point>] [--no-worktree] [--type claude-code|antigravity|opencode|<herdr kind>] [--model <id>]
 ```
+Without `--base`, the new squad branch starts from the current branch's upstream when configured, otherwise the current local branch; detached HEAD falls back to `HEAD`. An explicit `--base` takes precedence.
 Use `--no-worktree` for no-code missions. Pick lead model by difficulty; omit `--model` for OpenCode.
 
 ## Run

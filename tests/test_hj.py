@@ -198,6 +198,84 @@ class RoleClaims(Launch):
         self.assertEqual(self.spawned, [("abc-lead", "opencode")])
 
 
+class SquadCreateBase(unittest.TestCase):
+    """Verify squad branch start points against real temporary Git repositories."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.container = Path(tmp.name)
+        self.root = self.container / "project"
+        self.root.mkdir()
+        self.task = self.container / "task.md"
+        self.task.write_text("do it\n")
+        self.worktrees = self.container / "worktrees"
+        self.git("init", "-b", "main")
+        self.git("config", "user.name", "Test User")
+        self.git("config", "user.email", "test@example.com")
+        (self.root / "file").write_text("initial\n")
+        self.git("add", "file")
+        self.git("commit", "-m", "initial")
+        self.local = self.git("rev-parse", "HEAD")
+        (self.root / "file").write_text("upstream\n")
+        self.git("commit", "-am", "upstream")
+        self.upstream = self.git("rev-parse", "HEAD")
+        (self.root / "file").write_text("custom base\n")
+        self.git("commit", "-am", "custom base")
+        self.custom = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", self.upstream)
+        self.git("update-ref", "refs/heads/main", self.local)
+        self.git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+        self.git("config", "branch.main.remote", "origin")
+        self.git("config", "branch.main.merge", "refs/heads/main")
+
+    def git(self, *args):
+        result = subprocess.run(
+            ["git", *args], cwd=self.root, check=True, capture_output=True, text=True
+        )
+        return result.stdout.strip()
+
+    def create_squad(self, *options):
+        labels = [None, {"pane_id": "lead"}]
+
+        def fake_herdr(*args):
+            if args[:2] == ("workspace", "create"):
+                return {"workspace": {"workspace_id": "w1"}, "root_pane": {"pane_id": "lead"}}
+            return {}
+
+        argv = [
+            "hj.py", "squad-create", "abc", "--mission", "mission", "--goal", "goal",
+            "--task-file", str(self.task), *options,
+        ]
+        with mock.patch.object(hj, "project_root", return_value=self.root), \
+                mock.patch.object(hj, "require_herdr"), \
+                mock.patch.object(hj, "herdr", side_effect=fake_herdr), \
+                mock.patch.object(hj, "spawn", return_value="lead"), \
+                mock.patch.object(hj, "labeled", side_effect=labels), \
+                mock.patch.object(hj, "WT_HOME", self.worktrees), \
+                mock.patch.object(sys, "argv", argv), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            hj.main()
+        return self.git("rev-parse", "refs/heads/hj/abc/main")
+
+    def test_default_uses_upstream_even_when_it_differs_from_local_head(self):
+        self.assertNotEqual(self.upstream, self.local)
+        self.assertEqual(self.create_squad(), self.upstream)
+
+    def test_default_without_upstream_uses_current_local_branch(self):
+        self.git("config", "--unset", "branch.main.remote")
+        self.git("config", "--unset", "branch.main.merge")
+        self.assertEqual(self.create_squad(), self.local)
+
+    def test_explicit_base_takes_precedence_over_upstream(self):
+        self.assertEqual(self.create_squad("--base", self.custom), self.custom)
+
+    def test_detached_head_uses_head(self):
+        self.git("checkout", "--detach", self.local)
+        self.assertEqual(self.create_squad(), self.local)
+
+
 class OpenCodeModel(Launch):
     """OpenCode's interactive CLI uses its configured default model."""
 
