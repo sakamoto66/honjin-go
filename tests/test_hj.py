@@ -1007,6 +1007,205 @@ class ReportUI(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("# Artifact", body)
 
+    def test_issues_html_classifies_open_auto_closed_and_legacy_github(self):
+        issues_file = self.honjin_dir / "pmo" / "issues.json"
+        issues_file.write_text(json.dumps({
+            "next": 5,
+            "issues": [
+                {
+                    "id": 1,
+                    "title": "Open issue",
+                    "detail": "",
+                    "from": "abc",
+                    "status": "open",
+                    "created": "2026-12-07 12:00",
+                    "updated": "2026-12-07 12:00",
+                    "github": None,
+                    "closed_reason": None,
+                    "closed_note": "",
+                },
+                {
+                    "id": 2,
+                    "title": "Auto closed issue",
+                    "detail": "",
+                    "from": "abc",
+                    "status": "closed",
+                    "created": "2026-12-07 12:00",
+                    "updated": "2026-12-07 12:10",
+                    "github": {"repo": "owner/repo", "number": 12, "url": "https://github.com/owner/repo/issues/12"},
+                    "closed_reason": "github",
+                    "closed_note": "",
+                },
+                {
+                    "id": 3,
+                    "title": "Legacy github status issue",
+                    "detail": "",
+                    "from": "pm",
+                    "status": "github",
+                    "created": "2026-12-07 12:00",
+                    "updated": "2026-12-07 12:05",
+                    "github": {"repo": "owner/repo", "number": 9, "url": "https://github.com/owner/repo/issues/9"},
+                    "closed_reason": None,
+                    "closed_note": "",
+                },
+                {
+                    "id": 4,
+                    "title": "Closed with note and github",
+                    "detail": "",
+                    "from": "pm",
+                    "status": "closed",
+                    "created": "2026-12-07 12:00",
+                    "updated": "2026-12-07 12:15",
+                    "github": {"repo": "owner/repo", "number": 15, "url": "https://github.com/owner/repo/issues/15"},
+                    "closed_reason": "resolved",
+                    "closed_note": "fixed",
+                },
+            ],
+        }))
+
+        server = ui.start(str(self.root), port=0)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=5)
+        self.addCleanup(conn.close)
+        conn.request("GET", "/", headers={"Host": f"127.0.0.1:{server.port}"})
+        resp = conn.getresponse()
+        body = resp.read().decode("utf-8")
+
+        self.assertEqual(resp.status, 200)
+        open_section, closed_section = body.split("<h3>Closed 3</h3>", 1)
+        self.assertIn("<h3>Open 1</h3>", open_section)
+        self.assertIn("HJ-1", open_section)
+        self.assertNotIn("HJ-2", open_section)
+        self.assertNotIn("HJ-3", open_section)
+        self.assertNotIn("HJ-4", open_section)
+
+        self.assertIn("HJ-2", closed_section)
+        self.assertIn("Moved to GitHub (owner/repo#12)", closed_section)
+        self.assertIn("HJ-3", closed_section)
+        self.assertIn("Moved to GitHub (owner/repo#9)", closed_section)
+        self.assertIn("HJ-4", closed_section)
+        self.assertIn("Resolved (owner/repo#15, fixed)", closed_section)
+
+
+class Issues(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        (self.root / ".honjin" / "pmo").mkdir(parents=True)
+        patch = mock.patch.object(hj, "project_root", return_value=self.root)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def run_hj(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "argv", ["hj.py", *argv]), \
+                contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            try:
+                hj.main()
+                code = 0
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue(), err.getvalue()
+
+    def test_issue_github_auto_closes_and_rejects_duplicate(self):
+        code, out, err = self.run_hj("issue", "add", "--title", "Fix bug", "--detail", "details", "--from", "ghi")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.strip(), "issue=HJ-1")
+
+        url = "https://github.com/owner/repo/issues/42"
+        with mock.patch.object(hj, "gh", return_value=f"{url}\n") as gh_mock:
+            code, out, err = self.run_hj("issue", "github", "1", "--repo", "owner/repo", "--yes")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.strip(), f"closed=HJ-1 reason=github github={url}")
+        gh_mock.assert_called_once()
+
+        data = hj.load_issues(self.root)
+        issue = hj.find_issue(data, 1)
+        self.assertEqual(issue["status"], "closed")
+        self.assertEqual(issue["closed_reason"], "github")
+        self.assertEqual(issue["closed_note"], "")
+        self.assertEqual(issue["github"], {"repo": "owner/repo", "number": 42, "url": url})
+
+        code, out, err = self.run_hj("issue", "list")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.strip(), "no issues")
+        self.assertEqual(hj.issue_section(self.root), [])
+
+        code, out, err = self.run_hj("issue", "list", "--all")
+        self.assertEqual(code, 0, err)
+        self.assertIn("HJ-1 closed Fix bug", out)
+        self.assertIn(url, out)
+        self.assertIn("github", out)
+
+        code, out, err = self.run_hj("issue", "github", "1", "--repo", "owner/repo", "--yes")
+        self.assertEqual(code, 1)
+        self.assertIn(f"issue HJ-1 is already registered: {url}", err)
+
+    def test_issue_sync_removed(self):
+        self.assertFalse(hasattr(hj, "cmd_issue_sync"))
+        code, _, err = self.run_hj("issue", "sync")
+        self.assertNotEqual(code, 0)
+        self.assertTrue(err)
+
+    def test_legacy_github_status_backward_compat(self):
+        legacy_url = "https://github.com/owner/repo/issues/9"
+        hj.save_issues(self.root, {
+            "next": 3,
+            "issues": [
+                {
+                    "id": 1,
+                    "title": "Legacy issue",
+                    "detail": "",
+                    "from": "pm",
+                    "status": "github",
+                    "created": "2026-12-07 12:00",
+                    "updated": "2026-12-07 12:00",
+                    "github": {"repo": "owner/repo", "number": 9, "url": legacy_url},
+                    "closed_reason": None,
+                    "closed_note": "",
+                },
+                {
+                    "id": 2,
+                    "title": "Open issue",
+                    "detail": "",
+                    "from": "abc",
+                    "status": "open",
+                    "created": "2026-12-07 12:00",
+                    "updated": "2026-12-07 12:00",
+                    "github": None,
+                    "closed_reason": None,
+                    "closed_note": "",
+                },
+            ],
+        })
+
+        data = hj.load_issues(self.root)
+        self.assertEqual(len(data["issues"]), 2)
+
+        code, out, err = self.run_hj("issue", "list")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("HJ-1", out)
+        self.assertIn("HJ-2 open Open issue", out)
+
+        section = "\n".join(hj.issue_section(self.root))
+        self.assertNotIn("HJ-1", section)
+        self.assertIn("HJ-2", section)
+        self.assertIn("Open issue", section)
+
+        code, out, err = self.run_hj("issue", "list", "--all")
+        self.assertEqual(code, 0, err)
+        self.assertIn("HJ-1 github Legacy issue", out)
+        self.assertIn(legacy_url, out)
+        self.assertIn("HJ-2 open Open issue", out)
+
+        code, out, err = self.run_hj("issue", "github", "1", "--repo", "owner/repo", "--yes")
+        self.assertEqual(code, 1)
+        self.assertIn(f"issue HJ-1 is already registered: {legacy_url}", err)
+
 
 if __name__ == "__main__":
     unittest.main()

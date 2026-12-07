@@ -1036,7 +1036,7 @@ def cmd_report_path(args):
 # ---------- issues ----------
 
 # Problems outside the running missions. `hj issue` is the only writer of this file.
-ISSUE_ICONS = {"open": "📝", "github": "🐙"}
+ISSUE_ICONS = {"open": "📝"}
 CLOSE_REASONS = ("resolved", "dropped")
 LOCAL_PATH = re.compile(r"/(?:home|Users|tmp|root|mnt|private|var/folders)/|~[/\\]|\b[A-Za-z]:[\\/]")
 SECRET_WORD = re.compile(
@@ -1204,7 +1204,7 @@ def cmd_issue_close(args):
 def cmd_issue_github(args):
     root = project_root()
     issue = find_issue(load_issues(root), args.number)
-    if issue["status"] == "github":
+    if issue["github"]:
         raise Fail(f"issue {issue_ref(args.number)} is already registered: {issue['github']['url']}")
     if issue["status"] != "open":
         raise Fail(f"issue {issue_ref(args.number)} is closed")
@@ -1243,40 +1243,11 @@ def cmd_issue_github(args):
     github = {"repo": repo, "number": int(match.group(1)), "url": match.group(0)}
     with issues_lock(root):
         data = load_issues(root)
-        find_issue(data, args.number).update(status="github", github=github, updated=now())
+        target = find_issue(data, args.number)
+        target["github"] = github
+        close_issue(target, "github")
         save_issues(root, data)
-    print(f"issue={issue_ref(args.number)} github={github['url']}")
-
-
-def cmd_issue_sync(args):
-    root = project_root()
-    targets = [i for i in load_issues(root)["issues"] if i["status"] == "github"]
-    if not targets:
-        print("no issues to check")
-    failed = []
-    for target in targets:
-        number, github = target["id"], target["github"]
-        label = f"{issue_ref(number)} {github['repo']}#{github['number']}"
-        try:
-            out = gh(["issue", "view", str(github["number"]), "--repo", github["repo"],
-                      "--json", "state"], root)
-            state = json.loads(out)["state"]
-        except (Fail, ValueError, KeyError, TypeError) as e:
-            print(f"warning: cannot check {label}: {e}", file=sys.stderr)
-            failed.append(number)
-            continue
-        if state != "CLOSED":
-            print(f"{label} {state}")
-            continue
-        with issues_lock(root):
-            data = load_issues(root)
-            issue = find_issue(data, number)
-            if issue["status"] == "github":  # may have been closed by hand meanwhile
-                close_issue(issue, "github_closed")
-                save_issues(root, data)
-        print(f"{label} CLOSED → removed from the list")
-    if failed:
-        raise Fail(f"some issues could not be checked: {', '.join(issue_ref(n) for n in failed)}")
+    print(f"closed={issue_ref(args.number)} reason=github github={github['url']}")
 
 
 def issue_section(root):
@@ -1287,8 +1258,7 @@ def issue_section(root):
             status = i["status"]
             if status not in ISSUE_ICONS:
                 continue
-            label = f"#{i['github']['number']}" if status == "github" else status
-            rows.append((f"  {issue_ref(i['id'])} {ISSUE_ICONS[status]} {label}", str(i["title"])))
+            rows.append((f"  {issue_ref(i['id'])} {ISSUE_ICONS[status]} {status}", str(i["title"])))
     except (Fail, OSError, KeyError, TypeError, AttributeError):
         return ["", "Cannot read the issue list: pmo/issues.json"]
     if not rows:
@@ -2124,7 +2094,6 @@ def main():
     p.add_argument("number", type=int)
     p.add_argument("--repo", help="owner/name; default: the repository of root")
     p.add_argument("--yes", action="store_true", help="post it; needs the user's approval")
-    issue("sync", cmd_issue_sync, "remove closed GitHub issues from the list")
 
     args = parser.parse_args()
     try:
