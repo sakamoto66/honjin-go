@@ -1480,9 +1480,9 @@ def resume_anchor(root, state):
 def cmd_resume(args):
     require_herdr()
     root = project_root()
-    state = load_squad(root, args.squad)
-    if state.get("status") in FINISHED:
-        raise Fail(f"squad {args.squad} is {state['status']}")
+    with squad_state(root, args.squad) as state:
+        if state.get("status") in FINISHED:
+            raise Fail(f"squad {args.squad} is {state['status']}")
     pane_list = panes()
     rows = []
     for name, member_state in state.get("members", {}).items():
@@ -1533,52 +1533,70 @@ def cmd_resume(args):
         workdir.mkdir(parents=True, exist_ok=True)
         ws = herdr("workspace", "create", "--label", f"{state['squad']}: {state.get('mission','')}"[:60],
                    "--cwd", str(workdir), "--no-focus")
-        state["workspace"] = ws["workspace"]["workspace_id"]
-        save_squad(root, state)
-        print(f"recreated workspace={state['workspace']}")
+        workspace_id = ws["workspace"]["workspace_id"]
+        with locked_squad(root, args.squad) as latest:
+            latest["workspace"] = workspace_id
+        state["workspace"] = workspace_id
+        print(f"recreated workspace={workspace_id}")
 
     # Resume lead first when needed so workers can anchor below it.
     plan.sort(key=lambda item: (0 if item[0]["member"].endswith("-lead") else 1, item[0]["member"]))
+    honjin = honjin_name(root)
     for r, member_state, task, task_file in plan:
         name = r["member"]
-        # Re-check liveness just before spawn.
-        latest = load_squad(root, args.squad)
-        latest_member = latest.get("members", {}).get(name, {})
-        if not latest_member.get("active"):
-            print(f"skip {name}: no longer active")
-            continue
-        health = member_health(root, latest, name, latest_member, panes())
-        if health["status"] == "alive":
-            save_squad(root, latest)
-            print(f"skip {name}: already alive")
-            continue
-        if health["status"] == "label_conflict":
-            raise Fail(f"cannot resume {name}: {health['reason']}")
-        agent_type = latest_member.get("type") or "opencode"
-        model = launch_model(agent_type, latest_member.get("model") or None)
-        project = Path(latest_member.get("dir") or latest.get("workdir") or root)
-        if not project.exists():
-            if args.recreate_workspace:
-                project.mkdir(parents=True, exist_ok=True)
+        label = r.get("label") or squad_member_label(honjin, args.squad, name)
+        if not label:
+            raise Fail(f"{name} is not a valid member role")
+        with role_lock(root, label):
+            # Re-check liveness just before spawn without holding squad_lock across panes().
+            current_panes = panes()
+            skip_msg = None
+            with squad_lock(root, args.squad):
+                latest = load_squad(root, args.squad)
+                latest_member = latest.get("members", {}).get(name, {})
+                if not latest_member.get("active"):
+                    skip_msg = f"skip {name}: no longer active"
+                else:
+                    health = member_health(root, latest, name, latest_member, current_panes)
+                    if health["status"] == "alive":
+                        save_squad(root, latest)
+                        skip_msg = f"skip {name}: already alive"
+                    elif health["status"] == "label_conflict":
+                        raise Fail(f"cannot resume {name}: {health['reason']}")
+                    else:
+                        agent_type = latest_member.get("type") or "opencode"
+                        model = launch_model(agent_type, latest_member.get("model") or None)
+                        project = Path(latest_member.get("dir") or latest.get("workdir") or root)
+            if skip_msg:
+                print(skip_msg)
+                continue
+            if not project.exists():
+                if args.recreate_workspace:
+                    project.mkdir(parents=True, exist_ok=True)
+                else:
+                    raise Fail(f"workdir missing for {name}: {project}")
+            anchor, split, anchor_kind = resume_anchor(root, latest)
+            task_lines = task.splitlines()
+            extra_lines = []
+            if f"squad={args.squad}" not in task_lines:
+                extra_lines.append(f"squad={args.squad}")
+            if name.endswith("-lead"):
+                role = "lead"
             else:
-                raise Fail(f"workdir missing for {name}: {project}")
-        anchor, split, anchor_kind = resume_anchor(root, latest)
-        extra = f"squad={args.squad}\n"
-        if name.endswith("-lead"):
-            role = "lead"
-        else:
-            role = "worker"
-            prefix = f"{args.squad}-wk-"
-            extra += f"role={name[len(prefix):] if name.startswith(prefix) else name}\n"
-        prompt = boot_prompt(root, name, role, extra + task)
-        pane_id = spawn(root, name, agent_type, project, anchor, split, model, prompt)
-        latest = load_squad(root, args.squad)
-        m = latest["members"][name]
-        m["task_file"] = task_file or m.get("task_file", "")
-        m["active"] = True
-        save_squad(root, latest)
-        record_spawned_member(root, args.squad, name, pane_id)
-        print(f"resumed {name} pane={pane_id} anchor={anchor_kind}")
+                role = "worker"
+                prefix = f"{args.squad}-wk-"
+                worker_role = name[len(prefix):] if name.startswith(prefix) else name
+                if f"role={worker_role}" not in task_lines:
+                    extra_lines.append(f"role={worker_role}")
+            extra = "".join(f"{line}\n" for line in extra_lines)
+            prompt = boot_prompt(root, name, role, extra + task)
+            pane_id = spawn(root, name, agent_type, project, anchor, split, model, prompt)
+            with locked_squad(root, args.squad) as latest:
+                m = latest["members"][name]
+                m["task_file"] = task_file or m.get("task_file", "")
+                m["active"] = True
+            record_spawned_member(root, args.squad, name, pane_id)
+            print(f"resumed {name} pane={pane_id} anchor={anchor_kind}")
     print("resume done")
 
 

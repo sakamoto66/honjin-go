@@ -587,6 +587,166 @@ class ReconcileResume(unittest.TestCase):
         state = hj.load_squad(self.root, "abc")
         self.assertEqual(state["members"]["abc-lead"]["type"], "opencode")
 
+    def test_resume_yes_rejects_when_role_lock_held(self):
+        task = self.root / ".honjin" / "pmo" / "prompts" / "abc-lead.md"
+        task.write_text("lead task\n")
+        wtask = self.root / ".honjin" / "pmo" / "prompts" / "abc-wk-impl.md"
+        wtask.write_text("worker task\n")
+        self.write_squad({
+            "squad": "abc", "mission": "m", "status": "working", "created": "2026-01-01 00:00",
+            "goals": [{"text": "g", "done": False}], "note": "", "waiting_on_user": "",
+            "members": {
+                "abc-lead": {"type": "opencode", "dir": str(self.root), "model": "", "active": True,
+                             "task_file": str(task.relative_to(self.root)), "label": f"{self.honjin}:abc-lead"},
+                "abc-wk-impl": {"type": "opencode", "dir": str(self.root), "model": "", "active": True,
+                                "task_file": str(wtask.relative_to(self.root)), "label": f"{self.honjin}:abc-wk-impl"},
+            },
+            "workdir": str(self.root), "branch": "", "reports": [], "workspace": "w1",
+        })
+        self.panes = [{"pane_id": "p1", "label": f"{self.honjin}:abc-lead", "cwd": str(self.root),
+                       "agent_status": "idle"}]
+        err = io.StringIO()
+        with hj.role_lock(self.root, f"{self.honjin}:abc-wk-impl"):
+            with mock.patch.object(hj, "spawn", side_effect=AssertionError("should not spawn")), \
+                 mock.patch.object(sys, "argv", ["hj.py", "resume", "abc", "--yes"]), \
+                 contextlib.redirect_stdout(io.StringIO()), \
+                 contextlib.redirect_stderr(err):
+                with self.assertRaises(SystemExit) as cm:
+                    hj.main()
+        self.assertNotEqual(cm.exception.code, 0)
+        self.assertIn("already being claimed", err.getvalue())
+
+    def test_resume_yes_acquires_role_lock_before_squad_lock(self):
+        task = self.root / ".honjin" / "pmo" / "prompts" / "abc-lead.md"
+        task.write_text("lead task\n")
+        wtask = self.root / ".honjin" / "pmo" / "prompts" / "abc-wk-impl.md"
+        wtask.write_text("worker task\n")
+        self.write_squad({
+            "squad": "abc", "mission": "m", "status": "working", "created": "2026-01-01 00:00",
+            "goals": [{"text": "g", "done": False}], "note": "", "waiting_on_user": "",
+            "members": {
+                "abc-lead": {"type": "opencode", "dir": str(self.root), "model": "", "active": True,
+                             "task_file": str(task.relative_to(self.root)), "label": f"{self.honjin}:abc-lead"},
+                "abc-wk-impl": {"type": "opencode", "dir": str(self.root), "model": "", "active": True,
+                                "task_file": str(wtask.relative_to(self.root)), "label": f"{self.honjin}:abc-wk-impl"},
+            },
+            "workdir": str(self.root), "branch": "", "reports": [], "workspace": "w1",
+        })
+        self.panes = [{"pane_id": "p1", "label": f"{self.honjin}:abc-lead", "cwd": str(self.root),
+                       "agent_status": "idle"}]
+
+        orig_role_lock = hj.role_lock
+        orig_squad_lock = hj.squad_lock
+        held_role = []
+        held_squad = []
+        events = []
+        role_while_squad = []
+
+        @contextlib.contextmanager
+        def spy_role_lock(root, label):
+            if held_squad:
+                role_while_squad.append(label)
+            with orig_role_lock(root, label):
+                held_role.append(label)
+                events.append(("role_enter", label))
+                try:
+                    yield
+                finally:
+                    events.append(("role_exit", label))
+                    held_role.pop()
+
+        @contextlib.contextmanager
+        def spy_squad_lock(root, squad):
+            with orig_squad_lock(root, squad):
+                held_squad.append(squad)
+                events.append(("squad_enter", squad))
+                try:
+                    yield
+                finally:
+                    events.append(("squad_exit", squad))
+                    held_squad.pop()
+
+        def fake_spawn(root, name, agent_type, project, anchor, split, model, prompt):
+            self.assertIn(f"{self.honjin}:{name}", held_role)
+            self.assertEqual(held_squad, [])
+            self.panes.append({"pane_id": "p-new", "label": f"{self.honjin}:{name}", "cwd": str(self.root), "agent_status": "idle"})
+            return "p-new"
+
+        with mock.patch.object(hj, "role_lock", side_effect=spy_role_lock), \
+             mock.patch.object(hj, "squad_lock", side_effect=spy_squad_lock), \
+             mock.patch.object(hj, "spawn", side_effect=fake_spawn), \
+             mock.patch.object(sys, "argv", ["hj.py", "resume", "abc", "--yes"]), \
+             contextlib.redirect_stdout(io.StringIO()):
+            hj.main()
+
+        role_label = f"{self.honjin}:abc-wk-impl"
+        self.assertEqual(role_while_squad, [])
+        self.assertIn(("role_enter", role_label), events)
+        self.assertIn(("squad_enter", "abc"), events)
+        first_squad_exit = events.index(("squad_exit", "abc"))
+        role_enter = events.index(("role_enter", role_label))
+        role_exit = events.index(("role_exit", role_label))
+        self.assertLess(first_squad_exit, role_enter)
+        inside_role = events[role_enter + 1:role_exit]
+        self.assertIn(("squad_enter", "abc"), inside_role)
+
+    def test_resume_does_not_duplicate_squad_or_role_lines(self):
+        # Case A: prompts saved via persist_task already contain squad=abc (and role=impl for worker).
+        lead_tf = hj.persist_task(self.root, "abc", "abc-lead", "squad=abc\nlead body")
+        worker_tf = hj.persist_task(self.root, "abc", "abc-wk-impl", "squad=abc\nrole=impl\nworker body")
+        self.write_squad({
+            "squad": "abc", "mission": "m", "status": "working", "created": "2026-01-01 00:00",
+            "goals": [{"text": "g", "done": False}], "note": "", "waiting_on_user": "",
+            "members": {
+                "abc-lead": {"type": "opencode", "dir": str(self.root), "model": "", "active": True,
+                             "task_file": lead_tf, "label": f"{self.honjin}:abc-lead"},
+                "abc-wk-impl": {"type": "opencode", "dir": str(self.root), "model": "", "active": True,
+                                "task_file": worker_tf, "label": f"{self.honjin}:abc-wk-impl"},
+            },
+            "workdir": str(self.root), "branch": "", "reports": [], "workspace": "w1",
+        })
+        self.panes = []
+        prompts_a = {}
+
+        def fake_spawn_a(root, name, agent_type, project, anchor, split, model, prompt):
+            prompts_a[name] = prompt
+            return f"p-{name}"
+
+        with mock.patch.object(hj, "resume_anchor", return_value=("p-root", "v", "workspace-root")), \
+             mock.patch.object(hj, "spawn", side_effect=fake_spawn_a), \
+             mock.patch.object(hj, "record_spawned_member"), \
+             mock.patch.object(sys, "argv", ["hj.py", "resume", "abc", "--yes"]), \
+             contextlib.redirect_stdout(io.StringIO()):
+            hj.main()
+
+        self.assertEqual(prompts_a["abc-lead"].splitlines().count("squad=abc"), 1)
+        self.assertIn("lead body", prompts_a["abc-lead"])
+        self.assertEqual(prompts_a["abc-wk-impl"].splitlines().count("squad=abc"), 1)
+        self.assertEqual(prompts_a["abc-wk-impl"].splitlines().count("role=impl"), 1)
+        self.assertIn("worker body", prompts_a["abc-wk-impl"])
+
+        # Case B: legacy prompts without squad= or role= still receive them once.
+        (self.root / lead_tf).write_text("lead legacy\n")
+        (self.root / worker_tf).write_text("worker legacy\n")
+        prompts_b = {}
+
+        def fake_spawn_b(root, name, agent_type, project, anchor, split, model, prompt):
+            prompts_b[name] = prompt
+            return f"p-{name}"
+
+        with mock.patch.object(hj, "resume_anchor", return_value=("p-root", "v", "workspace-root")), \
+             mock.patch.object(hj, "spawn", side_effect=fake_spawn_b), \
+             mock.patch.object(hj, "record_spawned_member"), \
+             mock.patch.object(sys, "argv", ["hj.py", "resume", "abc", "--yes"]), \
+             contextlib.redirect_stdout(io.StringIO()):
+            hj.main()
+
+        self.assertEqual(prompts_b["abc-lead"].splitlines().count("squad=abc"), 1)
+        self.assertIn("lead legacy", prompts_b["abc-lead"])
+        self.assertEqual(prompts_b["abc-wk-impl"].splitlines().count("squad=abc"), 1)
+        self.assertEqual(prompts_b["abc-wk-impl"].splitlines().count("role=impl"), 1)
+        self.assertIn("worker legacy", prompts_b["abc-wk-impl"])
+
 
 class Messaging(unittest.TestCase):
     def setUp(self):
