@@ -514,6 +514,32 @@ class ReconcileResume(unittest.TestCase):
                     hj.main()
         self.assertIn("dry-run", out.getvalue())
 
+    def test_resume_explicit_dry_run_flag_does_not_spawn(self):
+        task = self.root / ".honjin" / "pmo" / "prompts" / "abc-lead.md"
+        task.write_text("do it\n")
+        self.write_squad({
+            "squad": "abc", "mission": "m", "status": "working", "created": "2026-01-01 00:00",
+            "goals": [{"text": "g", "done": False}], "note": "", "waiting_on_user": "",
+            "members": {"abc-lead": {"type": "opencode", "dir": str(self.root), "model": "", "active": True,
+                                     "task_file": str(task.relative_to(self.root))}},
+            "workdir": str(self.root), "branch": "", "reports": [], "workspace": "w1",
+        })
+        self.panes = []
+        with mock.patch.object(hj, "spawn", side_effect=AssertionError("should not spawn")):
+            with mock.patch.object(sys, "argv", ["hj.py", "resume", "abc", "--dry-run"]):
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    hj.main()
+        self.assertIn("resume plan:", out.getvalue())
+        self.assertIn("dry-run", out.getvalue())
+
+    def test_resume_dry_run_and_yes_are_mutually_exclusive(self):
+        with mock.patch.object(hj, "spawn", side_effect=AssertionError("should not spawn")):
+            with mock.patch.object(sys, "argv", ["hj.py", "resume", "abc", "--dry-run", "--yes"]):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as cm:
+                        hj.main()
+        self.assertEqual(cm.exception.code, 2)
+
     def test_resume_yes_spawns_only_dead_members(self):
         task = self.root / ".honjin" / "pmo" / "prompts" / "abc-lead.md"
         task.write_text("lead task\n")
