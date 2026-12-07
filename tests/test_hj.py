@@ -1191,10 +1191,12 @@ class Issues(unittest.TestCase):
         self.assertNotIn("HJ-1", out)
         self.assertIn("HJ-2 open Open issue", out)
 
-        section = "\n".join(hj.issue_section(self.root))
+        section_lines = hj.issue_section(self.root)
+        self.assertEqual(section_lines, ["", "ISSUES 1", "  HJ-2   Open issue"])
+        section = "\n".join(section_lines)
         self.assertNotIn("HJ-1", section)
-        self.assertIn("HJ-2", section)
-        self.assertIn("Open issue", section)
+        self.assertNotIn("open", section)
+        self.assertNotIn("📝", section)
 
         code, out, err = self.run_hj("issue", "list", "--all")
         self.assertEqual(code, 0, err)
@@ -1205,6 +1207,81 @@ class Issues(unittest.TestCase):
         code, out, err = self.run_hj("issue", "github", "1", "--repo", "owner/repo", "--yes")
         self.assertEqual(code, 1)
         self.assertIn(f"issue HJ-1 is already registered: {legacy_url}", err)
+
+    def test_issue_section_formatting_and_alignment(self):
+        self.assertFalse(hasattr(hj, "ISSUE_ICONS"))
+        self.assertEqual(hj.issue_section(self.root), [])
+
+        def make_issue(number, title, status="open"):
+            return {
+                "id": number,
+                "title": title,
+                "detail": "",
+                "from": "idf",
+                "status": status,
+                "created": "2026-12-07 12:00",
+                "updated": "2026-12-07 12:00",
+                "github": None,
+                "closed_reason": "resolved" if status == "closed" else None,
+                "closed_note": "",
+            }
+
+        # 1〜3 桁のみの場合のインデント確認
+        hj.save_issues(self.root, {
+            "next": 1000,
+            "issues": [
+                make_issue(1, "One digit"),
+                make_issue(12, "Two digits"),
+                make_issue(999, "Three digits"),
+            ],
+        })
+        lines_1_to_3 = hj.issue_section(self.root)
+        self.assertEqual(
+            lines_1_to_3,
+            [
+                "",
+                "ISSUES 3",
+                "  HJ-1   One digit",
+                "  HJ-12  Two digits",
+                "  HJ-999 Three digits",
+            ],
+        )
+
+        # 4 桁および closed / github が混在しても 1〜3 桁のインデントは変わらない
+        hj.save_issues(self.root, {
+            "next": 1002,
+            "issues": [
+                make_issue(1, "One digit"),
+                make_issue(12, "Two digits"),
+                make_issue(999, "Three digits"),
+                make_issue(1000, "Four digits"),
+                make_issue(2, "Closed issue", status="closed"),
+                {
+                    **make_issue(3, "Legacy github", status="github"),
+                    "github": {"repo": "owner/repo", "number": 3, "url": "https://github.com/owner/repo/issues/3"},
+                },
+            ],
+        })
+        lines_mixed = hj.issue_section(self.root)
+        self.assertEqual(
+            lines_mixed,
+            [
+                "",
+                "ISSUES 4",
+                "  HJ-1   One digit",
+                "  HJ-12  Two digits",
+                "  HJ-999 Three digits",
+                "  HJ-1000 Four digits",
+            ],
+        )
+        self.assertEqual(lines_mixed[2:5], lines_1_to_3[2:5])
+        joined = "\n".join(lines_mixed)
+        self.assertNotIn("open", joined)
+        self.assertNotIn("📝", joined)
+
+        # 破損 JSON のエラー表示は維持される
+        hj.issues_path(self.root).write_text("{broken")
+        self.assertEqual(hj.issue_section(self.root), ["", "Cannot read the issue list: pmo/issues.json"])
 
 
 if __name__ == "__main__":
