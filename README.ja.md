@@ -5,7 +5,8 @@
 <h1 align="center">honjin</h1>
 
 <p align="center">
-  複数のコーディングエージェント（Claude Code / Antigravity / OpenCode）を <a href="https://github.com/herdrdev/herdr">herdr</a> の pane 上で本陣（<code>honjin</code>）として統率し、専用の git worktree で並列安全に開発を進めるエージェントスキル。
+  複数の開発タスクを AI コーディングエージェントのチームに並列で任せ、人間は仕様判断に集中するための開発ワークフロー。<br>
+  （Claude Code / Antigravity / OpenCode 対応・<a href="https://github.com/herdrdev/herdr">herdr</a> 上で動作）
 </p>
 
 <p align="center">
@@ -21,7 +22,9 @@
 
 ## 目次
 
-- [概要](#概要)
+- [こんな用途で使えます](#こんな用途で使えます)
+- [実際の流れ（イメージ）](#実際の流れイメージ)
+- [仕組みと概要](#仕組みと概要)
 - [主な特徴](#主な特徴)
 - [必要なもの](#必要なもの)
 - [インストール](#インストール)
@@ -31,7 +34,29 @@
 - [権限と安全上の注意](#権限と安全上の注意)
 - [ライセンス](#ライセンス)
 
-## 概要
+## こんな用途で使えます
+
+1. **複数タスクの並列処理と独立 PR 作成**: バグ修正・機能追加・ドキュメント更新などの複数タスクを、squad ごとの専用 git worktree（`~/.honjin-wt/`）に分離して同時に進め、タスクごとに独立した PR を作成できます。
+2. **仕様確認〜実装〜独立レビュー〜テスト〜PR 作成の一貫委任**: 実装を担当しない `lead` が仕様整理・タスク分割・統合・検証を行い、実装に関わっていない `review` worker が仕様対比で独立レビューを実施します。人間は仕様判断と最終マージだけに集中できます。
+3. **コード変更を伴わない調査・設計・成果物比較（`--no-worktree` ＋ Report UI）**: コード変更なしの技術調査、設計ドキュメント作成、HTML や画像などの成果物作成・比較も、`pm` が `--no-worktree` で squad を編成し、ローカルの Report UI（`127.0.0.1`）上でレポートや成果物をまとめて閲覧できます。
+4. **複数 CLI・モデルの役割別混在（`--type` / `--model`）**: Claude Code（`claude`）・Antigravity CLI（`agy`）・OpenCode（`opencode`）を 1 つの `honjin` 内で混在できます。設計やレビューに上位モデル、定型作業に軽量モデルなど、役割ごとに使い分けられます。
+5. **作業中に見つかった別件課題の拾い上げ**: 実装・調査中に見つかったミッション外の課題は `pmo` がローカル issue（`HJ-N`）として記録し、スコープ外のまま放置されません。必要なものだけ人間が選んで承認のうえ GitHub Issue 化できます。
+
+## 実際の流れ（イメージ）
+
+<p align="center">
+  <img src="assets/honjin-workflow.png" alt="honjin 並列開発ワークフローのイメージ" width="760">
+</p>
+
+たとえば、`pm` に **「GitHub Issue 3件を並列で直して、それぞれ PR を作って」** と伝えた場合、次の流れで進みます。
+
+1. **チーム編成**: `pm` が 3 つの squad を作成し、それぞれ専用の herdr workspace と git worktree を用意します。
+2. **必要時のみ仕様確認**: ユーザーに見える振る舞いの判断が必要な場合だけ `pm` から通知が届き、該当 squad の `lead` pane で回答します。
+3. **並列実装・独立レビュー・テスト検証**: 各 squad 内で `lead` が実装 worker と独立 `review` worker を動かして検証・統合します。作業中に見つかった別件課題は `pmo` が `HJ-N` として記録します。
+4. **PR とレポートの提出**: 各 squad から 3 本の PR と検証根拠付きの完了レポート（Report UI で閲覧可能）が揃います。
+5. **人間が確認してマージ・継続対応**: 人間が内容を確認して PR をマージします。PR を持つ squad は PR 作成時点で自動解散せず、マージ／クローズまたはユーザーからの明示的な終了指示まで維持されるため、レビュー指摘や追加修正もそのまま同じ squad に続けて依頼できます。
+
+## 仕組みと概要
 
 `honjin` は、依頼を複数のコーディングエージェントで進めるためのエージェントスキルです。本陣（`honjin`）は `pm`、`pmo`、複数の squad（それぞれ lead と worker）で構成します。エージェントは [herdr](https://github.com/herdrdev/herdr) の pane に配置し、メッセージは [`herdr agent prompt`](https://herdr.dev/docs/agent-automation) で届けます。同じ仕組みで、どのプロジェクトでも Claude Code、Antigravity（`agy`）、OpenCode に対応します。
 
@@ -74,16 +99,10 @@ Linux（WSL2）上の herdr 0.9.5 で使ってきました。macOS では確認�
 
 ## インストール
 
-1. [skills CLI](https://github.com/vercel-labs/skills) でグローバルにインストールします:
+[skills CLI](https://github.com/vercel-labs/skills) でグローバルにインストールします:
 
 ```bash
 npx skills add sakamoto66/honjin-skill -g
-```
-
-2. スクリプトが動くことを確認します（`<skill-folder>` は、インストールされた `honjin` フォルダー＝`SKILL.md` があるフォルダーです）:
-
-```bash
-python3 "<skill-folder>/scripts/hj.py" --help
 ```
 
 ### 削除
@@ -100,10 +119,14 @@ npx skills remove honjin -g
 
 1. プロジェクトで herdr の pane を開き、`claude`、`agy` または `opencode` を起動します。
 2. pm として動くように頼みます。例: `honjin で pm として動いて`（Claude Code では `/honjin pm` も使えます）。
-3. `pm` が `hj.py init` を実行し、自分の pane を pm にして、`pmo` とダッシュボードを配置します。
+3. `pm` が `pmo` とダッシュボードを配置します。
 4. やりたいことを `pm` に伝えます。何かを変える作業や長くかかる作業では、`pm` が squad を作り、squad には専用の herdr workspace が用意されます。
 5. 仕様の質問が待っていると `pm` が知らせたら、lead の pane で答えます。権限の確認画面には、表示された pane で自分で答えます。
 6. 結果と pull request を確認し、自分でマージします。
+
+<p align="center">
+  <img src="assets/honjin-cli.png" alt="honjin 起動後の herdr 画面（pm・pmo・ダッシュボード）" width="760">
+</p>
 
 ### 運用の詳細
 
@@ -112,6 +135,7 @@ npx skills remove honjin -g
 - **エージェント間通信**: エージェント同士は `hj.py send <role> --body -`（または `--body-file`）でやり取りします。role を herdr の pane ラベルに解決し、本文を `herdr agent prompt` で届けます。メッセージがそのままプロンプトになるため、受信箱、バックグラウンドサービス、CLI ごとの通知設定はありません。
 - **記録と worktree**: 記録はメインのチェックアウトの `.honjin/` に保存され、git リポジトリではこのフォルダが `.git/info/exclude` に追加されます。worktree は `~/.honjin-wt/` の下に作られます（`HJ_WT_HOME` で変更できます）。squad を閉じても worktree とブランチは残ります。
 - **再起動後の確認と再開**: 再起動後は、`hj.py reconcile`（エイリアス: `doctor`）でアクティブな squad／メンバーの生存確認を行い、停止中のメンバー候補を表示します（自動再起動はしません）。`hj.py resume <squad> --dry-run` で計画を確認したうえで、`hj.py resume <squad> --yes` を実行すると、`.honjin/pmo/prompts/` に保存されたプロンプトから明示的に再開できます。
+- **PR を持つ squad の継続運用**: PR を作成した squad は PR 作成時点で自動解散せず、PR のマージ／クローズ、またはユーザーからの明示的な終了指示があるまで維持されます。レビュー指摘への対応や追加修正を、そのまま同じ squad に続けて依頼できます。
 
 すべてのコマンドは次で確認できます:
 

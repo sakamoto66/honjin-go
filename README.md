@@ -5,7 +5,8 @@
 <h1 align="center">honjin</h1>
 
 <p align="center">
-  Orchestrate multiple coding agents (Claude Code, Antigravity, OpenCode) as a coordinated <code>honjin</code> team inside <a href="https://github.com/herdrdev/herdr">herdr</a> panes with isolated git worktrees.
+  Delegate multiple development tasks in parallel to a team of AI coding agents—so you can focus on spec decisions.<br>
+  (Works with Claude Code, Antigravity, and OpenCode inside <a href="https://github.com/herdrdev/herdr">herdr</a>.)
 </p>
 
 <p align="center">
@@ -21,6 +22,8 @@
 
 ## Table of Contents
 
+- [What You Can Use It For](#what-you-can-use-it-for)
+- [How It Works in Practice](#how-it-works-in-practice)
 - [Overview](#overview)
 - [Features](#features)
 - [Requirements](#requirements)
@@ -30,6 +33,28 @@
 - [Report UI](#report-ui)
 - [Permissions and safety](#permissions-and-safety)
 - [License](#license)
+
+## What You Can Use It For
+
+1. **Run multiple tasks in parallel with independent PRs**: Isolate bug fixes, feature work, and documentation updates into per-squad git worktrees (`~/.honjin-wt/`) so tasks move forward simultaneously and produce separate pull requests.
+2. **Delegate end-to-end from spec checks to independent review, testing, and PR creation**: A non-implementing `lead` handles spec clarification, task splitting, integration, and verification, while an independent `review` worker (uninvolved in implementation) reviews against the spec—letting you focus on spec decisions and final merges.
+3. **Research, design, and artifact comparison without code changes (`--no-worktree` + Report UI)**: For technical investigations, design docs, or HTML/image artifacts that do not modify code, `pm` can spin up a `--no-worktree` squad and surface reports and artifacts in the local Report UI (`127.0.0.1`).
+4. **Mix CLIs and models by role (`--type` / `--model`)**: Combine Claude Code (`claude`), Antigravity CLI (`agy`), and OpenCode (`opencode`) inside one `honjin`—for example, using a stronger model for architecture and review and a faster model for routine tasks.
+5. **Capture out-of-scope issues discovered along the way**: Any off-mission issues spotted during implementation or research are logged by `pmo` as local issues (`HJ-N`) so nothing gets dropped. You pick and approve only the ones you want promoted to GitHub Issues.
+
+## How It Works in Practice
+
+<p align="center">
+  <img src="assets/honjin-workflow.png" alt="honjin parallel development workflow illustration" width="760">
+</p>
+
+For example, when you tell `pm` *"Fix these 3 GitHub issues in parallel and open a PR for each,"* the workflow runs in five steps:
+
+1. **Team setup**: `pm` creates three squads, each with its own dedicated herdr workspace and git worktree.
+2. **Spec confirmation only when needed**: When a decision affects user-visible behavior, `pm` notifies you and you answer directly in the corresponding squad's `lead` pane.
+3. **Parallel implementation, independent review, and test verification**: Inside each squad, `lead` coordinates implementation workers and an independent `review` worker to verify and integrate the changes. Any out-of-scope issues noticed along the way are recorded by `pmo` as `HJ-N`.
+4. **PRs and reports delivered**: Each squad delivers a pull request and a completion report backed by verification evidence (browsable in the Report UI).
+5. **Human review, merge, and follow-up**: You review the changes and merge the PRs. Squads with open PRs are not automatically closed when the PR is created—they remain active until the PR is merged or closed, or until you explicitly ask to close them, so you can continue requesting review-comment fixes or follow-up changes in the same squad.
 
 ## Overview
 
@@ -74,16 +99,10 @@ It has been used with herdr 0.9.5 on Linux (WSL2). It has not been verified on m
 
 ## Installation
 
-1. Install the skill globally with the [skills CLI](https://github.com/vercel-labs/skills):
+Install the skill globally with the [skills CLI](https://github.com/vercel-labs/skills):
 
 ```bash
 npx skills add sakamoto66/honjin-skill -g
-```
-
-2. Check that the script runs (`<skill-folder>` is the installed `honjin` folder, the one that holds `SKILL.md`):
-
-```bash
-python3 "<skill-folder>/scripts/hj.py" --help
 ```
 
 ### Uninstall
@@ -100,10 +119,14 @@ Removing the skill does not undo what it did while running. The entries added to
 
 1. Open a herdr pane in your project and start `claude`, `agy` or `opencode`.
 2. Ask it to act as pm, for example `Act as pm with honjin` (in Claude Code, `/honjin pm` also works).
-3. `pm` runs `hj.py init`, labels its pane as pm, and places `pmo` and a dashboard.
+3. `pm` places `pmo` and a dashboard.
 4. Tell `pm` what you want. For work that changes things or takes long, it creates a squad, which gets its own herdr workspace.
 5. Answer spec questions in the lead's pane when `pm` tells you one is waiting. Answer permission prompts yourself, in the pane where they appear.
 6. Review the result and the pull request, and merge it yourself.
+
+<p align="center">
+  <img src="assets/honjin-cli.png" alt="herdr panes after starting honjin (pm, pmo, and dashboard)" width="760">
+</p>
 
 ### Operational Details
 
@@ -112,6 +135,7 @@ Removing the skill does not undo what it did while running. The entries added to
 - **Agent communication**: Agents reach each other with `hj.py send <role> --body -` (or `--body-file`). It resolves the role to a labeled herdr pane and delivers the text with `herdr agent prompt`; the message is the prompt, so there is no inbox, background service or per-CLI notification setting.
 - **Records and worktrees**: Records are kept in `.honjin/` of the main checkout; in a git repository the folder is added to `.git/info/exclude`. Worktrees are created under `~/.honjin-wt/` (set `HJ_WT_HOME` to change it). Worktrees and branches remain after a squad is closed.
 - **Post-restart check and recovery**: After a restart, `hj.py reconcile` (alias: `doctor`) checks active squad/member liveness and lists dead members without auto-restarting them. Review the plan with `hj.py resume <squad> --dry-run`, then run `hj.py resume <squad> --yes` to explicitly restart them from saved prompts under `.honjin/pmo/prompts/`.
+- **Keeping PR squads open**: A squad that opens a pull request is not closed automatically when the PR is created; it remains active until the PR is merged or closed, or until you explicitly ask `pm` to close it, so you can continue requesting review-comment fixes or follow-up changes in the same squad.
 
 To see all commands:
 
