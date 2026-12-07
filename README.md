@@ -40,8 +40,8 @@ You talk to `pm`. `pm` creates a squad for each mission, with goals that can be 
 ```mermaid
 flowchart LR
   user["User"] <--> pm["pm (Point of contact)"]
-  pm <--> lead["<squad>-lead (Spec / Review / PR)"]
-  lead <--> worker["<squad>-wk-<role> (Implementation)"]
+  pm <--> lead["squad-lead (Spec / Review / PR)"]
+  lead <--> worker["squad-wk-role (Implementation)"]
   pm <--> pmo["pmo (Records & conflict detection — gives no orders)"]
   pmo <--> lead
 ```
