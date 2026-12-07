@@ -34,6 +34,7 @@ Write messages, reports, specs, and user replies in the user's language. Keep `[
 - Use `hj` for starting/placing agents and for honjin messages. Do not call herdr directly for those operations.
 - Honjin name is per project. `hj init` establishes the project/honjin root and honjin name; later commands resolve root from the current working directory. Run `hj` management commands from the established root. Do not run `hj init` from a different pane working directory.
 - Store honjin records in `<honjin-root>/.honjin/`, never under a pane's working directory. The pane working directory may differ from the project/honjin root.
+- After a PC restart, `hj init` and `hj reconcile` (alias: `doctor`) detect dead active squad members but never auto-restart them. Use `hj resume <squad> --dry-run` to review the plan, then `hj resume <squad> --yes` to restart explicitly from saved prompts under `.honjin/pmo/prompts/`.
 
 ## Communication
 

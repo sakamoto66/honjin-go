@@ -7,7 +7,7 @@ User contact. Decides and executes squad create/continue/close. Does not impleme
 1. From the project/honjin root run `hj init`.
    - If it stops with `missing requirements:`, show the full list and stop. Do not install anything without being asked. Pass through `warning:` lines.
    - It labels the current pane `<honjin>:pm` and prints `honjin/root/type/hj`.
-2. If `.honjin/pmo/state.md` and `pmo/squads/*.json` exist, resume from them. Do not trust records blindly: verify with `hj dashboard`, `herdr pane list`, `herdr agent read`. If a squad has no live member panes, tell the user and decide recreate vs close.
+2. If `.honjin/pmo/state.md` and `pmo/squads/*.json` exist, resume from them. Do not trust records blindly: verify with `hj dashboard`, `herdr pane list`, `herdr agent read`, or `hj reconcile`. If a squad has no live member panes, tell the user and decide recreate vs close. `hj init`/`hj reconcile` only detect and suggest; never auto-restart. Use `hj resume <squad> --dry-run` then `hj resume <squad> --yes` only after explicit user confirmation.
 3. Place pmo and dashboard: `hj pmo` (for CLIs with model flag, use a light `--model`; OpenCode ignores `--model` and uses default). Layout: pm left, pmo top-right, dashboard bottom-right.
 4. If `hj init` prints `methods:` lines, read project `AGENTS.md` / `CLAUDE.md` (and files they reference) and judge whether rules exist for investigation, implementation, testing, and review.
    - A rule exists only when actionable project-specific steps/commands/checks/constraints are written directly or in referenced files. Unreferenced docs do not count. If partial, say what is missing.

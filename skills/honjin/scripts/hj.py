@@ -156,7 +156,15 @@ def load_squad(root, s):
     path = squad_path(root, s)
     if not path.exists():
         raise Fail(f"squad {s} does not exist")
-    return json.loads(path.read_text())
+    state = json.loads(path.read_text())
+    # Backward compat: old states may miss newer fields.
+    state.setdefault("members", {})
+    state.setdefault("reports", [])
+    state.setdefault("goals", [])
+    for member_state in state["members"].values():
+        if isinstance(member_state, dict):
+            member_state.setdefault("active", True)
+    return state
 
 
 def save_squad(root, state):
@@ -170,6 +178,41 @@ def save_squad(root, state):
 
 def all_squads(root):
     return [json.loads(p.read_text()) for p in sorted(squads_dir(root).glob("*.json"))]
+
+def prompts_dir(root):
+    return data_dir(root) / "pmo" / "prompts"
+
+
+def relative_to_root(root, path):
+    path = Path(path).resolve()
+    root = Path(root).resolve()
+    try:
+        return str(path.relative_to(root))
+    except ValueError:
+        return str(path)
+
+
+def persist_task(root, squad, name, task_text, source=None):
+    """Store the boot task under .honjin so resume can read it after reboot."""
+    path = prompts_dir(root) / f"{name}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".tmp{os.getpid()}")
+    tmp.write_text(task_text.rstrip("\n") + "\n")
+    tmp.replace(path)
+    return relative_to_root(root, path)
+
+
+def task_text_from_state(root, state, member_name):
+    member = state.get("members", {}).get(member_name, {})
+    for path in (member.get("task_file"), state.get("task_file")):
+        if not path:
+            continue
+        p = Path(path)
+        if not p.is_absolute():
+            p = Path(root) / p
+        if p.exists():
+            return p.read_text().strip()
+    return ""
 
 
 # ---------- panes ----------
@@ -202,24 +245,71 @@ def member_label(honjin, member_name):
 
 
 @contextlib.contextmanager
+def _file_lock(path, *, blocking=True, busy_message="already locked by another hj process"):
+    """Hold an exclusive flock on path for the block.
+
+    With blocking=False, a lock already held fails at once with Fail(busy_message).
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as lock_file:
+        operation = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
+        try:
+            fcntl.flock(lock_file.fileno(), operation)
+        except BlockingIOError as e:
+            raise Fail(busy_message) from e
+        yield
+
+
+def hashed_lock_path(root, kind, key):
+    """Lock file for one logical name: pmo/<kind>-locks/<sha256(key)>.lock."""
+    return (
+        data_dir(root) / "pmo" / f"{kind}-locks"
+        / (hashlib.sha256(key.encode("utf-8")).hexdigest() + ".lock")
+    )
+
+
+@contextlib.contextmanager
 def role_lock(root, label):
     """Serialize claims for one logical honjin/squad role across hj processes."""
-    lock_dir = data_dir(root) / "pmo" / "role-locks"
-    lock_dir.mkdir(parents=True, exist_ok=True)
-    lock_name = hashlib.sha256(label.encode("utf-8")).hexdigest() + ".lock"
-    lock_path = lock_dir / lock_name
-    lock_file = lock_path.open("a")
-    try:
-        try:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as e:
-            raise Fail(f"role {label!r} is already being claimed by another hj process") from e
+    with _file_lock(
+        hashed_lock_path(root, "role", label),
+        blocking=False,
+        busy_message=f"role {label!r} is already being claimed by another hj process",
+    ):
         yield
-    finally:
-        try:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-        finally:
-            lock_file.close()
+
+
+@contextlib.contextmanager
+def squad_lock(root, squad):
+    """Serialize updates to one squad's state across hj processes."""
+    with _file_lock(hashed_lock_path(root, "squad", squad)):
+        yield
+
+
+@contextlib.contextmanager
+def squad_state(root, squad):
+    """Read-only snapshot of one squad, taken under its lock (nothing is saved)."""
+    with squad_lock(root, squad):
+        yield load_squad(root, squad)
+
+
+@contextlib.contextmanager
+def locked_squad(root, squad, *, save=True):
+    """Load one squad under its lock and save it on normal exit, unless save is false."""
+    with squad_lock(root, squad):
+        state = load_squad(root, squad)
+        yield state
+        if save:
+            save_squad(root, state)
+
+
+def deactivate_member(root, squad, name):
+    """Mark a member inactive, if it is still in the squad state."""
+    with squad_lock(root, squad):
+        state = load_squad(root, squad)
+        if name in state["members"]:
+            state["members"][name]["active"] = False
+            save_squad(root, state)
 
 
 def pane_project_root(pane, label):
@@ -360,8 +450,58 @@ def herdr_agent_name(root, name):
     return (base or "hj-agent")[:32].rstrip("-_")
 
 
+def pane_agent_session(pane):
+    """Best-effort agent session id from herdr pane/agent metadata."""
+    for key in ("agent_session_id", "session_id", "agentSessionId", "sessionId"):
+        value = pane.get(key)
+        if value:
+            return str(value)
+    agent = pane.get("agent")
+    if isinstance(agent, dict):
+        for key in ("session_id", "sessionId", "id"):
+            value = agent.get(key)
+            if value:
+                return str(value)
+    pane_id = pane.get("pane_id")
+    if not pane_id:
+        return ""
+    for cmd in (("agent", "get", "--pane", pane_id), ("pane", "get", pane_id)):
+        try:
+            out = herdr(*cmd)
+        except Exception:
+            continue
+        obj = out.get("agent") if isinstance(out, dict) and isinstance(out.get("agent"), dict) else out
+        if isinstance(obj, dict):
+            for key in ("session_id", "sessionId", "id"):
+                value = obj.get(key)
+                if value:
+                    return str(value)
+    return ""
+
+
+def record_spawned_member(root, squad, name, pane_id):
+    pane = {}
+    with contextlib.suppress(Exception):
+        pane = herdr("pane", "get", pane_id).get("pane", {})
+    with squad_lock(root, squad):
+        state = load_squad(root, squad)
+        member_state = state.get("members", {}).get(name)
+        if not member_state:
+            return
+        member_state["label"] = pane.get("label") or member_label(honjin_name(root), name) or ""
+        member_state["pane_id_last"] = pane_id
+        session_id = pane_agent_session(pane)
+        if session_id:
+            member_state["agent_session_id"] = session_id
+        status = pane.get("agent_status")
+        if status:
+            member_state["last_seen_status"] = status
+            member_state["last_seen_at"] = now()
+        save_squad(root, state)
+
+
 def spawn(root, name, agent_type, project, anchor, split, model, prompt):
-    """Create a pane, start the member's CLI in it and send the boot prompt."""
+    """Create a pane, start the member's CLI in it and send the boot prompt. Returns pane_id."""
     honjin = honjin_name(root)
     label = member_label(honjin, name)
     if not label:
@@ -396,6 +536,7 @@ def spawn(root, name, agent_type, project, anchor, split, model, prompt):
                 f"started {name}, but could not send the boot prompt "
                 f"(herdr agent prompt exit {p.returncode})"
             )
+        return pane_id
     except Exception:
         if pane_id:
             with contextlib.suppress(Fail, json.JSONDecodeError, KeyError, TypeError):
@@ -469,6 +610,22 @@ def cmd_init(args):
     print("next: place pmo and the dashboard with `hj pmo`")
     for hint in methods_hints(root):
         print(f"methods: {hint} (see references/pm.md)")
+    # Detect dead active squads after reboot etc. Never auto-restart.
+    try:
+        rows = reconcile_state(root)
+    except Exception as e:
+        rows = []
+        print(f"warning: could not check squad liveness: {e}")
+    dead = dead_member_rows(rows)
+    if dead:
+        squads = ", ".join(sorted({r["squad"] for r in dead}))
+        print(f"warning: active members appear dead/missing (no auto-restart): {squads}")
+        for r in dead:
+            print(f"  - {r['squad']} {r['member']}: {r['status']} ({r.get('reason') or r.get('agent_status') or 'unknown'})")
+        print("resume (explicit): hj.py reconcile  # details")
+        for s in sorted({r["squad"] for r in dead}):
+            print(f"resume (explicit): hj.py resume {s} --dry-run")
+            print(f"resume (explicit): hj.py resume {s} --yes")
 
 
 def pm_pane(root, honjin):
@@ -565,33 +722,39 @@ def cmd_squad_create(args):
     name = f"{s}-lead"
     label = role_label(honjin, "lead", s)
     with role_lock(root, label):
-        if squad_path(root, s).exists():
-            raise Fail(f"squad name {s} is already used. Choose another name")
-        if labeled(label, root):
-            raise Fail(f"lead role {label!r} already has a pane; resolve it before creating this squad")
-        state = {
-            "squad": s, "mission": args.mission, "status": "planning", "created": now(),
-            "goals": [{"text": t, "done": False} for t in args.goal],
-            "note": "", "waiting_on_user": "", "members": {},
-            "workdir": str(root), "branch": "", "reports": [],
-        }
-        if is_git(root) and not args.no_worktree:
-            branch = f"hj/{s}/main"
-            state["workdir"] = str(make_worktree(root, f"{s}/main", branch, args.base))
-            state["branch"] = branch
-        workdir = Path(state["workdir"])
-        ws = herdr("workspace", "create", "--label", f"{s}: {args.mission}"[:60], "--cwd", str(workdir),
-                   "--no-focus")
-        state["workspace"] = ws["workspace"]["workspace_id"]
-        root_pane = ws["root_pane"]["pane_id"]
-        state["members"][name] = member(agent_type, workdir, model, root)
-        save_squad(root, state)
+        with squad_lock(root, s):
+            if squad_path(root, s).exists():
+                raise Fail(f"squad name {s} is already used. Choose another name")
+            if labeled(label, root):
+                raise Fail(f"lead role {label!r} already has a pane; resolve it before creating this squad")
+            state = {
+                "squad": s, "mission": args.mission, "status": "planning", "created": now(),
+                "goals": [{"text": t, "done": False} for t in args.goal],
+                "note": "", "waiting_on_user": "", "members": {},
+                "workdir": str(root), "branch": "", "reports": [],
+            }
+            if is_git(root) and not args.no_worktree:
+                branch = f"hj/{s}/main"
+                state["workdir"] = str(make_worktree(root, f"{s}/main", branch, args.base))
+                state["branch"] = branch
+            workdir = Path(state["workdir"])
+            ws = herdr("workspace", "create", "--label", f"{s}: {args.mission}"[:60], "--cwd", str(workdir),
+                       "--no-focus")
+            state["workspace"] = ws["workspace"]["workspace_id"]
+            root_pane = ws["root_pane"]["pane_id"]
+            composed = f"squad={s}\n{task}"
+            task_file = persist_task(root, s, name, composed, args.task_file)
+            state["task_file"] = task_file
+            state["members"][name] = member(agent_type, workdir, model, root, task_file)
+            save_squad(root, state)
         try:
-            spawn(root, name, agent_type, workdir, root_pane, "v", model,
-                  boot_prompt(root, name, "lead", f"squad={s}\n{task}"))
+            pane_id = spawn(root, name, agent_type, workdir, root_pane, "v", model,
+                            boot_prompt(root, name, "lead", composed))
+            record_spawned_member(root, s, name, pane_id)
         except Fail:
-            herdr("workspace", "close", state["workspace"])
-            squad_path(root, s).unlink()
+            with squad_lock(root, s):
+                herdr("workspace", "close", state["workspace"])
+                squad_path(root, s).unlink(missing_ok=True)
             raise
         lead = labeled(label, root)
         if not lead:
@@ -601,11 +764,14 @@ def cmd_squad_create(args):
         print(f"squad={s} workspace={state['workspace']} lead={name} workdir={workdir}")
 
 
-def member(agent_type, project, model, root):
-    return {
+def member(agent_type, project, model, root, task_file=""):
+    data = {
         "type": agent_type, "dir": str(project), "model": model or "",
         "active": True, "since": now(),
     }
+    if task_file:
+        data["task_file"] = task_file
+    return data
 
 
 def worker_anchor(root, s, state):
@@ -687,29 +853,33 @@ def cmd_worker(args):
         raise Fail("the request in --task-file is empty")
     label = role_label(honjin_name(root), f"wk-{args.role}", s)
     with role_lock(root, label):
-        state = load_squad(root, s)
-        if state["status"] in FINISHED:
-            raise Fail(f"squad {s} is {state['status']}")
-        if state["members"].get(name, {}).get("active"):
-            raise Fail(f"{name} is already running. Add a number suffix")
-        if labeled(label, root):
-            raise Fail(f"worker role {label!r} already has a pane; release it before starting another")
-        agent_type = launch_type(args.type)
-        model = launch_model(agent_type, args.model)
-        workdir = Path(state["workdir"])
-        extra = f"squad={s}\n"
-        if args.worktree:
-            if not state["branch"]:
-                raise Fail("this squad does not use a worktree")
-            branch = f"hj/{s}/{args.role}"
-            workdir = make_worktree(root, f"{s}/{args.role}", branch, state["branch"])
-            extra += f"branch={branch} (merge into {state['branch']})\n"
-        anchor, split = worker_anchor(root, s, state)
-        spawn(root, name, agent_type, workdir, anchor, split, model,
-              boot_prompt(root, name, "worker", extra + task))
-        state = load_squad(root, s)
-        state["members"][name] = member(agent_type, workdir, model, root)
-        save_squad(root, state)
+        with squad_state(root, s) as state:
+            if state["status"] in FINISHED:
+                raise Fail(f"squad {s} is {state['status']}")
+            if state["members"].get(name, {}).get("active"):
+                raise Fail(f"{name} is already running. Add a number suffix")
+            if labeled(label, root):
+                raise Fail(f"worker role {label!r} already has a pane; release it before starting another")
+            agent_type = launch_type(args.type)
+            model = launch_model(agent_type, args.model)
+            workdir = Path(state["workdir"])
+            extra = f"squad={s}\n"
+            if args.worktree:
+                if not state["branch"]:
+                    raise Fail("this squad does not use a worktree")
+                branch = f"hj/{s}/{args.role}"
+                workdir = make_worktree(root, f"{s}/{args.role}", branch, state["branch"])
+                extra += f"branch={branch} (merge into {state['branch']})\n"
+            anchor, split = worker_anchor(root, s, state)
+        composed = extra + task
+        task_file = persist_task(root, s, name, composed, args.task_file)
+        pane_id = spawn(root, name, agent_type, workdir, anchor, split, model,
+                        boot_prompt(root, name, "worker", composed))
+        with locked_squad(root, s) as state:
+            state["members"][name] = member(agent_type, workdir, model, root, task_file)
+            if not state.get("task_file"):
+                state["task_file"] = task_file
+        record_spawned_member(root, s, name, pane_id)
         # A non-unique or unverified label must not be used as an anchor later.
         labeled(label, root)
         try:
@@ -740,15 +910,14 @@ def cmd_release(args):
     if not label:
         raise Fail(f"{name} is not a valid member role")
     with role_lock(root, label):
-        state = load_squad(root, args.squad)
-        if name not in state["members"]:
-            raise Fail(f"{name} is not a member")
+        with squad_state(root, args.squad) as state:
+            if name not in state["members"]:
+                raise Fail(f"{name} is not a member")
         ok = despawn(root, f"{args.squad}-lead", name, args.force)
         if not ok and labeled(label, root):
             raise Fail(f"could not stop {name}. Check that it is idle; use --force if needed")
-        state = load_squad(root, args.squad)
-        state["members"][name]["active"] = False
-        save_squad(root, state)
+        with locked_squad(root, args.squad) as state:
+            state["members"][name]["active"] = False
     print(f"stopped {name} (the worktree and branch remain)")
 
 
@@ -763,46 +932,69 @@ def dirty_dirs(state):
     return dirty
 
 
-def cmd_close(args):
-    require_herdr()
-    root = project_root()
-    state = load_squad(root, args.squad)
-    if not args.force:
+def ensure_closable(root, args):
+    """Refuse a squad that is unfinished or, for a worktree squad, has uncommitted changes."""
+    with squad_state(root, args.squad) as state:
+        if args.force:
+            return
         if state["status"] not in FINISHED:
             raise Fail(f"status is {state['status']}. Set it to done or aborted before closing")
         # A shared workdir (no worktree) holds the user's own changes too.
         dirty = dirty_dirs(state) if state["branch"] else []
         if dirty:
             raise Fail("there are uncommitted changes:\n" + "\n".join(dirty))
+
+
+def stop_members(root, squad):
+    """Stop active members, workers first and the lead last. Returns those still running."""
+    with squad_state(root, squad) as state:
+        names = sorted(state["members"], key=lambda n: n.endswith("-lead"))
     left = []
-    # Workers first, the lead last.
-    for name in sorted(state["members"], key=lambda n: n.endswith("-lead")):
-        if state["members"][name]["active"]:
-            label = squad_member_label(honjin_name(root), args.squad, name)
-            if not label:
+    for name in names:
+        with squad_state(root, squad) as state:
+            active = state["members"].get(name, {}).get("active")
+        if not active:
+            continue
+        label = squad_member_label(honjin_name(root), squad, name)
+        if not label:
+            left.append(name)
+            continue
+        with role_lock(root, label):
+            # A member whose pane is already gone cannot block the close.
+            if despawn(root, "pm", name, True) or not labeled(label, root):
+                deactivate_member(root, squad, name)
+            else:
                 left.append(name)
-                continue
-            with role_lock(root, label):
-                # A member whose pane is already gone cannot block the close.
-                if despawn(root, "pm", name, True) or not labeled(label, root):
-                    state["members"][name]["active"] = False
-                    save_squad(root, state)
-                else:
-                    left.append(name)
+    return left
+
+
+def cmd_close(args):
+    require_herdr()
+    root = project_root()
+    ensure_closable(root, args)
+    left = stop_members(root, args.squad)
     if left:
-        save_squad(root, state)
         raise Fail("members that cannot be stopped: " + ", ".join(left))
-    ws = state.get("workspace")
-    if ws and any(w["workspace_id"] == ws for w in herdr("workspace", "list")["workspaces"]):
-        herdr("workspace", "close", ws)
-    state["status"] = "closed"
-    save_squad(root, state)
+    with squad_state(root, args.squad) as state:
+        workspace = state.get("workspace")
+    if workspace and any(w["workspace_id"] == workspace for w in herdr("workspace", "list")["workspaces"]):
+        herdr("workspace", "close", workspace)
+    with locked_squad(root, args.squad) as state:
+        state["status"] = "closed"
     print(f"closed {args.squad} (the worktrees and branches remain)")
 
 
-def cmd_state(args):
-    root = project_root()
-    state = load_squad(root, args.squad)
+def state_changes_requested(args):
+    """Whether the options ask for any state change (and so the file must be rewritten)."""
+    return any(
+        v is not None
+        for v in (args.status, args.goal_add, args.goal_done, args.goal_undone, args.note,
+                  args.waiting_user, args.report)
+    )
+
+
+def apply_state_changes(state, args):
+    """Apply the state options to state; fails before anything is saved."""
     if args.status:
         state["status"] = args.status
     if args.goal_add:
@@ -822,13 +1014,12 @@ def cmd_state(args):
         open_goals = [i for i, g in enumerate(state["goals"], 1) if not g["done"]]
         if open_goals or not state["goals"]:
             raise Fail(f"cannot set done. Unmet goals: {open_goals or 'no goals set'}")
-    changed = any(
-        v is not None
-        for v in (args.status, args.goal_add, args.goal_done, args.goal_undone, args.note,
-                  args.waiting_user, args.report)
-    )
-    if changed:
-        save_squad(root, state)
+
+
+def cmd_state(args):
+    root = project_root()
+    with locked_squad(root, args.squad, save=state_changes_requested(args)) as state:
+        apply_state_changes(state, args)
     print(json.dumps(state, ensure_ascii=False, indent=2))
 
 
@@ -893,10 +1084,7 @@ def load_issues(root):
 @contextlib.contextmanager
 def issues_lock(root):
     """Hold across load_issues .. save_issues; never across a gh call."""
-    path = issues_path(root).with_suffix(".lock")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
+    with _file_lock(issues_path(root).with_suffix(".lock")):
         yield
 
 
@@ -1110,7 +1298,290 @@ def issue_section(root):
     return ["", f"ISSUES {len(rows)}", *lines]
 
 
-# ---------- dashboard ----------
+# ---------- reconcile / resume ----------
+
+RECONCILE_STATES = ("alive", "pane_missing", "agent_missing_or_dead", "workspace_missing", "label_conflict")
+
+
+def pane_is_alive(pane):
+    status = (pane or {}).get("agent_status")
+    if status in ("blocked", "working", "idle", "done"):
+        return True, status
+    if status in ("dead", "exited", "gone", "missing"):
+        return False, status or "dead"
+    # Unknown status but pane exists: treat as present but not confidently alive.
+    return False, status or "no_agent"
+
+
+def member_health(root, state, name, member_state, pane_list=None):
+    s = state["squad"]
+    honjin = honjin_name(root)
+    label = member_state.get("label") or squad_member_label(honjin, s, name)
+    if not label:
+        return {
+            "squad": s, "member": name, "label": label or "", "status": "label_conflict",
+            "pane_id": "", "agent_status": "", "session_id": member_state.get("agent_session_id", ""),
+            "task_file": member_state.get("task_file", ""), "reason": "unrecognized member role",
+        }
+    try:
+        pane = labeled(label, root, pane_list)
+    except Fail as e:
+        return {
+            "squad": s, "member": name, "label": label, "status": "label_conflict",
+            "pane_id": "", "agent_status": "", "session_id": member_state.get("agent_session_id", ""),
+            "task_file": member_state.get("task_file", ""), "reason": str(e),
+        }
+    if pane is None:
+        status = "pane_missing"
+        if state.get("workspace"):
+            # workspace missing is stronger signal than pane missing when dir is gone too
+            ws_dir = Path(member_state.get("dir", ""))
+            if ws_dir and not ws_dir.exists():
+                status = "workspace_missing"
+        return {
+            "squad": s, "member": name, "label": label, "status": status,
+            "pane_id": "", "agent_status": "gone", "session_id": member_state.get("agent_session_id", ""),
+            "task_file": member_state.get("task_file", ""), "reason": "no pane for label",
+        }
+    alive, agent_status = pane_is_alive(pane)
+    # A pane with no agent status is suspicious after reboot; treat as dead/missing agent.
+    if pane and not pane.get("agent_status") and not pane_agent_session(pane):
+        alive, agent_status = False, "no_agent"
+    result = "alive" if alive else "agent_missing_or_dead"
+    session_id = member_state.get("agent_session_id", "") or pane_agent_session(pane)
+    # Opportunistically remember metadata for future reconcile/resume.
+    member_state.setdefault("label", label)
+    member_state["pane_id_last"] = pane.get("pane_id", member_state.get("pane_id_last", ""))
+    if session_id:
+        member_state["agent_session_id"] = session_id
+    member_state["last_seen_status"] = agent_status
+    member_state["last_seen_at"] = now()
+    return {
+        "squad": s, "member": name, "label": label, "status": result,
+        "pane_id": pane.get("pane_id", ""), "agent_status": agent_status,
+        "session_id": session_id, "task_file": member_state.get("task_file", ""),
+        "reason": "" if alive else f"agent_status={agent_status}",
+    }
+
+
+def reconcile_state(root, squad=None, pane_list=None):
+    if pane_list is None:
+        try:
+            pane_list = panes()
+        except Exception:
+            pane_list = []
+    states = [load_squad(root, squad)] if squad else all_squads(root)
+    rows = []
+    for state in states:
+        if state.get("status") == "closed":
+            continue
+        with squad_lock(root, state["squad"]):
+            state = load_squad(root, state["squad"])
+            dirty = False
+            for name, member_state in state.get("members", {}).items():
+                if not member_state.get("active"):
+                    continue
+                row = member_health(root, state, name, member_state, pane_list)
+                rows.append(row)
+                dirty = True
+            if dirty:
+                # member_health may have refreshed metadata.
+                save_squad(root, state)
+    return rows
+
+
+def dead_member_rows(rows):
+    return [r for r in rows if r["status"] != "alive"]
+
+
+def print_reconcile(rows):
+    if not rows:
+        print("no active members")
+        return
+    for r in rows:
+        parts = [
+            f"squad={r['squad']}", f"member={r['member']}", f"status={r['status']}",
+            f"label={r['label'] or '-'}", f"pane={r['pane_id'] or '-'}",
+            f"agent={r['agent_status'] or '-'}",
+        ]
+        if r.get("session_id"):
+            parts.append(f"session={r['session_id']}")
+        if r.get("task_file"):
+            parts.append(f"task={r['task_file']}")
+        if r.get("reason"):
+            parts.append(f"reason={r['reason']}")
+        print(" ".join(parts))
+    dead = dead_member_rows(rows)
+    if dead:
+        squads = sorted({r["squad"] for r in dead})
+        print("")
+        print("resume candidates (explicit only; no auto-restart):")
+        for s in squads:
+            print(f"  hj.py resume {s} --dry-run")
+            print(f"  hj.py resume {s} --yes")
+    else:
+        print("")
+        print("all active members are alive")
+
+
+def cmd_reconcile(args):
+    require_herdr()
+    root = project_root()
+    rows = reconcile_state(root, args.squad)
+    print_reconcile(rows)
+
+
+def cmd_doctor(args):
+    # Alias with the same behavior.
+    cmd_reconcile(args)
+
+
+def workspace_exists_for_squad(state):
+    ws = state.get("workspace")
+    if not ws:
+        return False
+    try:
+        return any(w.get("workspace_id") == ws for w in herdr("workspace", "list").get("workspaces", []))
+    except Exception:
+        return False
+
+
+def resume_anchor(root, state):
+    """Anchor for resumed members: lead pane if alive, else workspace root pane, else fail."""
+    honjin = honjin_name(root)
+    s = state["squad"]
+    # prefer existing lead pane
+    lead_name = f"{s}-lead"
+    lead = state.get("members", {}).get(lead_name, {})
+    lead_label = lead.get("label") or role_label(honjin, "lead", s)
+    pane = None
+    with contextlib.suppress(Exception):
+        pane = labeled(lead_label, root)
+    if pane:
+        return pane["pane_id"], "v", "lead-pane"
+    ws = state.get("workspace")
+    if ws:
+        try:
+            for w in herdr("workspace", "list").get("workspaces", []):
+                if w.get("workspace_id") == ws:
+                    root_pane = w.get("root_pane_id") or w.get("root_pane")
+                    if isinstance(root_pane, dict):
+                        root_pane = root_pane.get("pane_id")
+                    if root_pane:
+                        return root_pane, "v", "workspace-root"
+        except Exception:
+            pass
+    raise Fail(
+        f"squad {s} has no live lead pane and no reusable herdr workspace; "
+        f"recreate the squad or restore the herdr workspace manually"
+    )
+
+
+def cmd_resume(args):
+    require_herdr()
+    root = project_root()
+    state = load_squad(root, args.squad)
+    if state.get("status") in FINISHED:
+        raise Fail(f"squad {args.squad} is {state['status']}")
+    pane_list = panes()
+    rows = []
+    for name, member_state in state.get("members", {}).items():
+        if not member_state.get("active"):
+            continue
+        if args.member and name != args.member:
+            continue
+        rows.append(member_health(root, state, name, member_state, pane_list))
+    if args.member and not rows:
+        raise Fail(f"{args.member} is not an active member of {args.squad}")
+    dead = [r for r in rows if r["status"] != "alive"]
+    if not dead:
+        print("no members to resume")
+        return
+    # Safety: refuse ambiguous/conflicting targets.
+    conflicts = [r for r in dead if r["status"] == "label_conflict"]
+    if conflicts:
+        details = "; ".join(f"{r['member']}: {r['reason']}" for r in conflicts)
+        raise Fail(f"cannot resume because labels conflict: {details}")
+    missing_workspace = [r for r in dead if r["status"] == "workspace_missing"]
+    if missing_workspace and not args.recreate_workspace:
+        names = ", ".join(r["member"] for r in missing_workspace)
+        raise Fail(
+            f"herdr workspace/workdir missing for: {names}. "
+            f"Restore the workdir/herdr workspace or rerun with --recreate-workspace"
+        )
+    plan = []
+    for r in dead:
+        member_state = state["members"][r["member"]]
+        task_file = member_state.get("task_file") or state.get("task_file")
+        task = task_text_from_state(root, state, r["member"])
+        if not task:
+            raise Fail(f"no saved task/prompt found for {r['member']} (task_file={task_file or '-'})")
+        plan.append((r, member_state, task, task_file))
+    print("resume plan:")
+    for r, member_state, _task, task_file in plan:
+        print(
+            f"  - {r['member']} type={member_state.get('type','')} model={member_state.get('model','') or '-'} "
+            f"dir={member_state.get('dir','')} task={task_file} status={r['status']}"
+        )
+    if not args.yes:
+        print("dry-run only. Re-run with --yes to start these members. Existing live members are never restarted.")
+        return
+
+    # Recreate herdr workspace if requested and missing.
+    if args.recreate_workspace and not workspace_exists_for_squad(state):
+        workdir = Path(state.get("workdir") or root)
+        workdir.mkdir(parents=True, exist_ok=True)
+        ws = herdr("workspace", "create", "--label", f"{state['squad']}: {state.get('mission','')}"[:60],
+                   "--cwd", str(workdir), "--no-focus")
+        state["workspace"] = ws["workspace"]["workspace_id"]
+        save_squad(root, state)
+        print(f"recreated workspace={state['workspace']}")
+
+    # Resume lead first when needed so workers can anchor below it.
+    plan.sort(key=lambda item: (0 if item[0]["member"].endswith("-lead") else 1, item[0]["member"]))
+    for r, member_state, task, task_file in plan:
+        name = r["member"]
+        # Re-check liveness just before spawn.
+        latest = load_squad(root, args.squad)
+        latest_member = latest.get("members", {}).get(name, {})
+        if not latest_member.get("active"):
+            print(f"skip {name}: no longer active")
+            continue
+        health = member_health(root, latest, name, latest_member, panes())
+        if health["status"] == "alive":
+            save_squad(root, latest)
+            print(f"skip {name}: already alive")
+            continue
+        if health["status"] == "label_conflict":
+            raise Fail(f"cannot resume {name}: {health['reason']}")
+        agent_type = latest_member.get("type") or "opencode"
+        model = launch_model(agent_type, latest_member.get("model") or None)
+        project = Path(latest_member.get("dir") or latest.get("workdir") or root)
+        if not project.exists():
+            if args.recreate_workspace:
+                project.mkdir(parents=True, exist_ok=True)
+            else:
+                raise Fail(f"workdir missing for {name}: {project}")
+        anchor, split, anchor_kind = resume_anchor(root, latest)
+        extra = f"squad={args.squad}\n"
+        if name.endswith("-lead"):
+            role = "lead"
+        else:
+            role = "worker"
+            prefix = f"{args.squad}-wk-"
+            extra += f"role={name[len(prefix):] if name.startswith(prefix) else name}\n"
+        prompt = boot_prompt(root, name, role, extra + task)
+        pane_id = spawn(root, name, agent_type, project, anchor, split, model, prompt)
+        latest = load_squad(root, args.squad)
+        m = latest["members"][name]
+        m["task_file"] = task_file or m.get("task_file", "")
+        m["active"] = True
+        save_squad(root, latest)
+        record_spawned_member(root, args.squad, name, pane_id)
+        print(f"resumed {name} pane={pane_id} anchor={anchor_kind}")
+    print("resume done")
+
+
 
 
 def snapshot(root):
@@ -1584,6 +2055,16 @@ def main():
     p.add_argument("--watch", action="store_true")
     p.add_argument("--interval", type=float, default=10)
     p.add_argument("--no-ui", action="store_true", help="with --watch: do not start the Report UI")
+    p = add("reconcile", cmd_reconcile, "check active squad/member liveness and show resume candidates (no auto-restart)")
+    p.add_argument("squad", nargs="?")
+    p = add("doctor", cmd_doctor, "alias of reconcile")
+    p.add_argument("squad", nargs="?")
+    p = add("resume", cmd_resume, "explicitly restart dead members from saved task/prompt (no auto-restart)")
+    p.add_argument("squad")
+    p.add_argument("--member", help="resume only this member")
+    p.add_argument("--all", action="store_true", help="resume all dead active members (default when --member is omitted)")
+    p.add_argument("--recreate-workspace", action="store_true", help="recreate missing herdr workspace/workdir when safe")
+    p.add_argument("--yes", action="store_true", help="actually start members; without this, show dry-run plan only")
     p = add("ui", cmd_ui, "serve the Report UI (read-only pages of .honjin/) until Ctrl+C")
     p.add_argument("--port", type=int, help="only this port; default: fixed per project, next free if busy")
     help_text = "pm: register files or folders for the user to view in the Report UI"
