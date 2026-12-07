@@ -99,16 +99,10 @@ It has been used with herdr 0.9.5 on Linux (WSL2). It has not been verified on m
 
 ## Installation
 
-1. Install the skill globally with the [skills CLI](https://github.com/vercel-labs/skills):
+Install the skill globally with the [skills CLI](https://github.com/vercel-labs/skills):
 
 ```bash
 npx skills add sakamoto66/honjin-skill -g
-```
-
-2. Check that the script runs (`<skill-folder>` is the installed `honjin` folder, the one that holds `SKILL.md`):
-
-```bash
-python3 "<skill-folder>/scripts/hj.py" --help
 ```
 
 ### Uninstall
@@ -125,10 +119,14 @@ Removing the skill does not undo what it did while running. The entries added to
 
 1. Open a herdr pane in your project and start `claude`, `agy` or `opencode`.
 2. Ask it to act as pm, for example `Act as pm with honjin` (in Claude Code, `/honjin pm` also works).
-3. `pm` runs `hj.py init`, labels its pane as pm, and places `pmo` and a dashboard.
+3. `pm` places `pmo` and a dashboard.
 4. Tell `pm` what you want. For work that changes things or takes long, it creates a squad, which gets its own herdr workspace.
 5. Answer spec questions in the lead's pane when `pm` tells you one is waiting. Answer permission prompts yourself, in the pane where they appear.
 6. Review the result and the pull request, and merge it yourself.
+
+<p align="center">
+  <img src="assets/honjin-cli.png" alt="herdr panes after starting honjin (pm, pmo, and dashboard)" width="760">
+</p>
 
 ### Operational Details
 

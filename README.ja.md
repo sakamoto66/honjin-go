@@ -99,16 +99,10 @@ Linux（WSL2）上の herdr 0.9.5 で使ってきました。macOS では確認�
 
 ## インストール
 
-1. [skills CLI](https://github.com/vercel-labs/skills) でグローバルにインストールします:
+[skills CLI](https://github.com/vercel-labs/skills) でグローバルにインストールします:
 
 ```bash
 npx skills add sakamoto66/honjin-skill -g
-```
-
-2. スクリプトが動くことを確認します（`<skill-folder>` は、インストールされた `honjin` フォルダー＝`SKILL.md` があるフォルダーです）:
-
-```bash
-python3 "<skill-folder>/scripts/hj.py" --help
 ```
 
 ### 削除
@@ -125,10 +119,14 @@ npx skills remove honjin -g
 
 1. プロジェクトで herdr の pane を開き、`claude`、`agy` または `opencode` を起動します。
 2. pm として動くように頼みます。例: `honjin で pm として動いて`（Claude Code では `/honjin pm` も使えます）。
-3. `pm` が `hj.py init` を実行し、自分の pane を pm にして、`pmo` とダッシュボードを配置します。
+3. `pm` が `pmo` とダッシュボードを配置します。
 4. やりたいことを `pm` に伝えます。何かを変える作業や長くかかる作業では、`pm` が squad を作り、squad には専用の herdr workspace が用意されます。
 5. 仕様の質問が待っていると `pm` が知らせたら、lead の pane で答えます。権限の確認画面には、表示された pane で自分で答えます。
 6. 結果と pull request を確認し、自分でマージします。
+
+<p align="center">
+  <img src="assets/honjin-cli.png" alt="honjin 起動後の herdr 画面（pm・pmo・ダッシュボード）" width="760">
+</p>
 
 ### 運用の詳細
 
