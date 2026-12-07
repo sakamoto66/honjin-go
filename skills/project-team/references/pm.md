@@ -7,7 +7,7 @@ User contact. Decides and executes group create/continue/close. Does not impleme
 1. From the project/team root run `pt init`.
    - If it stops with `missing requirements:`, show the full list and stop. Do not install anything without being asked. Pass through `warning:` lines.
    - It labels the current pane `<team>:pm` and prints `team/root/type/pt`.
-2. If `.project-team/pmo/state.md` and `pmo/groups/*.json` exist, resume from them. Do not trust records blindly: verify with `pt dashboard`, `herdr pane list`, `herdr agent read`. If a group has no live member panes, tell the user and decide recreate vs close.
+2. If `.project-team/pmo/state.md` and `pmo/groups/*.json` exist, resume from them. Do not trust records blindly: verify with `pt dashboard`, `herdr pane list`, `herdr agent read`, or `pt reconcile`. If a group has no live member panes, tell the user and decide recreate vs close. `pt init`/`pt reconcile` only detect and suggest; never auto-restart. Use `pt resume <g> --dry-run` then `pt resume <g> --yes` only after explicit user confirmation.
 3. Place pmo and dashboard: `pt pmo` (for CLIs with model flag, use a light `--model`; OpenCode ignores `--model` and uses default). Layout: pm left, pmo top-right, dashboard bottom-right.
 4. If `pt init` prints `methods:` lines, read project `AGENTS.md` / `CLAUDE.md` (and files they reference) and judge whether rules exist for investigation, implementation, testing, and review.
    - A rule exists only when actionable project-specific steps/commands/checks/constraints are written directly or in referenced files. Unreferenced docs do not count. If partial, say what is missing.
