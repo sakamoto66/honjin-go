@@ -567,7 +567,12 @@ def spawn(
                 "herdr", "agent", "start", agent_name,
                 "--kind", HERRDR_KINDS.get(agent_type, agent_type), "--pane", pane_id, *args,
             ]
-            p = run(cmd, check=False)
+            try:
+                p = run(cmd, check=False)
+            except Exception:
+                if agent_type == "antigravity" and pending_callback:
+                    raise StartupPending(name, pane_id, "start") from None
+                raise
             sys.stderr.write(p.stderr)
             sys.stdout.write(p.stdout)
             if p.returncode != 0:
@@ -578,7 +583,12 @@ def spawn(
             if pending_callback:
                 # Save before sending: a nonzero exit cannot prove the prompt was not delivered.
                 pending_callback("prompt", pane_id, True)
-            p = run(["herdr", "agent", "prompt", pane_id, prompt], check=False)
+            try:
+                p = run(["herdr", "agent", "prompt", pane_id, prompt], check=False)
+            except Exception:
+                if agent_type == "antigravity" and pending_callback:
+                    raise StartupPending(name, pane_id, "prompt") from None
+                raise
             sys.stderr.write(p.stderr)
             sys.stdout.write(p.stdout)
             if p.returncode != 0:

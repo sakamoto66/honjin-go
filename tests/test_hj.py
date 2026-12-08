@@ -373,7 +373,9 @@ class AntigravitySettings(unittest.TestCase):
 
 
 class SpawnFailureHandling(unittest.TestCase):
-    def run_spawn(self, agent_type, start_code=0, prompt_code=0, *, callback=True):
+    def run_spawn(
+        self, agent_type, start_code=0, prompt_code=0, *, callback=True, exception_phase=None
+    ):
         root = Path("/project")
         calls = []
 
@@ -384,7 +386,10 @@ class SpawnFailureHandling(unittest.TestCase):
             return {}
 
         def fake_run(cmd, **kwargs):
-            code = start_code if cmd[2] == "start" else prompt_code
+            phase = cmd[2]
+            if phase == exception_phase:
+                raise OSError("private diagnostic /sensitive/local/path")
+            code = start_code if phase == "start" else prompt_code
             return subprocess.CompletedProcess(cmd, code, "", "opaque diagnostic")
 
         phases = []
@@ -418,10 +423,31 @@ class SpawnFailureHandling(unittest.TestCase):
         self.assertNotIn(("pane", "close", "p9"), calls)
         self.assertEqual(phases, [("start", "p9", False), ("prompt", "p9", True)])
 
+    def test_antigravity_start_oserror_retains_pane_without_exposing_exception(self):
+        error, calls, phases = self.run_spawn("antigravity", exception_phase="start")
+        self.assertIsInstance(error, hj.StartupPending)
+        self.assertEqual(error.phase, "start")
+        self.assertNotIn("sensitive", str(error))
+        self.assertNotIn(("pane", "close", "p9"), calls)
+        self.assertEqual(phases, [("start", "p9", False)])
+
+    def test_antigravity_prompt_oserror_retains_pane_and_attempt_marker(self):
+        error, calls, phases = self.run_spawn("antigravity", exception_phase="prompt")
+        self.assertIsInstance(error, hj.StartupPending)
+        self.assertEqual(error.phase, "prompt")
+        self.assertNotIn("sensitive", str(error))
+        self.assertNotIn(("pane", "close", "p9"), calls)
+        self.assertEqual(phases, [("start", "p9", False), ("prompt", "p9", True)])
+
     def test_non_antigravity_start_failure_keeps_existing_cleanup(self):
         error, calls, _phases = self.run_spawn("opencode", start_code=1, callback=False)
         self.assertIsInstance(error, hj.Fail)
         self.assertNotIsInstance(error, hj.StartupPending)
+        self.assertIn(("pane", "close", "p9"), calls)
+
+    def test_non_antigravity_start_oserror_keeps_existing_cleanup(self):
+        error, calls, _phases = self.run_spawn("opencode", callback=False, exception_phase="start")
+        self.assertIsInstance(error, OSError)
         self.assertIn(("pane", "close", "p9"), calls)
 
 
