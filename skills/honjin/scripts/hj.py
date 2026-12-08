@@ -227,15 +227,13 @@ def task_text_from_state(root, state, member_name):
         if not path or "\x00" in str(path):
             continue
         p = Path(path)
-        if not p.is_absolute():
-            candidate = (root_resolved / p).resolve()
-            try:
-                candidate.relative_to(root_resolved)
-            except ValueError:
-                continue
-            p = candidate
-        if p.is_file():
-            return p.read_text().strip()
+        try:
+            candidate = (p if p.is_absolute() else root_resolved / p).resolve()
+            candidate.relative_to(root_resolved)
+            if candidate.is_file():
+                return candidate.read_text().strip()
+        except (OSError, ValueError):
+            continue
     return ""
 
 

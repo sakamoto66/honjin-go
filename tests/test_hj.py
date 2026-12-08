@@ -1485,6 +1485,35 @@ class SecurityValidation(unittest.TestCase):
         state_nul = {"members": {"abc-lead": {"task_file": "bad\x00path.md"}}}
         self.assertEqual(hj.task_text_from_state(self.root, state_nul, "abc-lead"), "")
 
+        # Absolute path outside root must be rejected.
+        state_abs_outside = {
+            "task_file": str(outside),
+            "members": {"abc-lead": {"task_file": str(outside)}},
+        }
+        self.assertEqual(hj.task_text_from_state(self.root, state_abs_outside, "abc-lead"), "")
+
+        # Valid absolute path inside root must be allowed.
+        state_abs_inside = {"members": {"abc-lead": {"task_file": str(inside)}}}
+        self.assertEqual(hj.task_text_from_state(self.root, state_abs_inside, "abc-lead"), "valid prompt")
+
+        # Absolute path to a symlink inside root pointing outside root must be rejected.
+        state_abs_symlink = {"members": {"abc-lead": {"task_file": str(symlink_escape)}}}
+        self.assertEqual(hj.task_text_from_state(self.root, state_abs_symlink, "abc-lead"), "")
+
+    def test_project_root_relative_hj_root(self):
+        prev_cwd = os.getcwd()
+        self.addCleanup(os.chdir, prev_cwd)
+        os.chdir(self.container)
+
+        with mock.patch.dict(os.environ, {"HJ_ROOT": "project"}):
+            self.assertEqual(hj.project_root(), self.root)
+
+        for raw in ("missing-dir", "../project", "project/../project"):
+            with self.subTest(raw=raw):
+                with mock.patch.dict(os.environ, {"HJ_ROOT": raw}):
+                    with self.assertRaises(hj.Fail):
+                        hj.project_root()
+
     def test_honjin_name_and_default_port_backward_compatibility(self):
         expected_digest = hashlib.sha1(str(self.root).encode(), usedforsecurity=False).hexdigest()[:4]
         expected_name = f"hj-{hj.slug(self.root.name)[:24]}-{expected_digest}"
