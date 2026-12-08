@@ -1,6 +1,7 @@
 """Agent type selection, herdr messaging, squad lifecycle, and Report UI in hj.py/ui.py. Runs without herdr."""
 
 import contextlib
+import hashlib
 import http.client
 import importlib.util
 import io
@@ -1396,6 +1397,106 @@ class Issues(unittest.TestCase):
         # 破損 JSON のエラー表示は維持される
         hj.issues_path(self.root).write_text("{broken")
         self.assertEqual(hj.issue_section(self.root), ["", "Cannot read the issue list: pmo/issues.json"])
+
+
+class SecurityValidation(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.container = Path(tmp.name).resolve()
+        self.root = self.container / "project"
+        self.root.mkdir()
+
+    def test_project_root_accepts_valid_directory_and_symlink(self):
+        link = self.container / "project-link"
+        link.symlink_to(self.root)
+        with mock.patch.dict(os.environ, {"HJ_ROOT": str(self.root)}):
+            self.assertEqual(hj.project_root(), self.root)
+        with mock.patch.dict(os.environ, {"HJ_ROOT": str(link)}):
+            self.assertEqual(hj.project_root(), self.root)
+
+    def test_project_root_falls_back_when_hj_root_unset(self):
+        env = {k: v for k, v in os.environ.items() if k != "HJ_ROOT"}
+        expected = self.root
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(hj, "project_root_at", return_value=expected) as mock_at:
+            self.assertEqual(hj.project_root(), expected)
+            mock_at.assert_called_once()
+
+    def test_project_root_rejects_invalid_hj_root_values(self):
+        regular_file = self.container / "not-a-dir.txt"
+        regular_file.write_text("file\n")
+        invalid_cases = [
+            "",
+            "   ",
+            str(self.root / ".." / "project"),
+            str(self.container / "missing-dir"),
+            str(regular_file),
+        ]
+        for raw in invalid_cases:
+            with self.subTest(raw=raw):
+                with mock.patch.dict(os.environ, {"HJ_ROOT": raw}):
+                    with self.assertRaises(hj.Fail):
+                        hj.project_root()
+
+        with self.subTest(raw="nul-byte"):
+            with mock.patch.object(hj.os, "environ", {"HJ_ROOT": f"{self.root}\x00bad"}):
+                with self.assertRaises(hj.Fail):
+                    hj.project_root()
+
+    def test_task_text_from_state_valid_and_traversal_rejected(self):
+        inside = self.root / ".honjin" / "pmo" / "prompts" / "abc-lead.md"
+        inside.parent.mkdir(parents=True, exist_ok=True)
+        inside.write_text("  valid prompt  \n")
+
+        outside = self.container / "secret.md"
+        outside.write_text("secret data\n")
+
+        state_valid = {
+            "task_file": ".honjin/pmo/prompts/abc-lead.md",
+            "members": {"abc-lead": {"task_file": ".honjin/pmo/prompts/abc-lead.md"}},
+        }
+        self.assertEqual(hj.task_text_from_state(self.root, state_valid, "abc-lead"), "valid prompt")
+
+        # Relative traversal escaping root must be skipped.
+        state_traversal = {
+            "task_file": "../secret.md",
+            "members": {"abc-lead": {"task_file": "../secret.md"}},
+        }
+        self.assertEqual(hj.task_text_from_state(self.root, state_traversal, "abc-lead"), "")
+
+        # Member traversal must also fall back to valid state task_file or return "".
+        state_member_traversal = {
+            "task_file": ".honjin/pmo/prompts/abc-lead.md",
+            "members": {"abc-lead": {"task_file": "../secret.md"}},
+        }
+        self.assertEqual(
+            hj.task_text_from_state(self.root, state_member_traversal, "abc-lead"),
+            "valid prompt",
+        )
+
+        # Symlink inside root pointing outside root must be rejected.
+        symlink_escape = self.root / "escape.md"
+        symlink_escape.symlink_to(outside)
+        state_symlink = {"members": {"abc-lead": {"task_file": "escape.md"}}}
+        self.assertEqual(hj.task_text_from_state(self.root, state_symlink, "abc-lead"), "")
+
+        # NUL byte in task_file must be skipped safely.
+        state_nul = {"members": {"abc-lead": {"task_file": "bad\x00path.md"}}}
+        self.assertEqual(hj.task_text_from_state(self.root, state_nul, "abc-lead"), "")
+
+    def test_honjin_name_and_default_port_backward_compatibility(self):
+        expected_digest = hashlib.sha1(str(self.root).encode(), usedforsecurity=False).hexdigest()[:4]
+        expected_name = f"hj-{hj.slug(self.root.name)[:24]}-{expected_digest}"
+        self.assertEqual(hj.honjin_name(self.root), expected_name)
+        self.assertEqual(hj.honjin_name(Path("/honjin-compat/example")), "hj-example-53ff")
+
+        expected_port_digest = hashlib.sha1(
+            os.path.realpath(str(self.root)).encode(), usedforsecurity=False
+        ).hexdigest()
+        expected_port = ui.PORT_BASE + int(expected_port_digest, 16) % ui.PORT_SPAN
+        self.assertEqual(ui.default_port(self.root), expected_port)
+        self.assertEqual(ui.default_port(Path("/")), 8964)
 
 
 if __name__ == "__main__":

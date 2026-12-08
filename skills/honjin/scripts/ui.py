@@ -459,7 +459,9 @@ class ReportServer(ThreadingHTTPServer):
 
 
 def default_port(root):
-    digest = hashlib.sha1(os.path.realpath(str(root)).encode()).hexdigest()
+    # Non-cryptographic deterministic local port assignment (8700-9699); SHA-1 is kept
+    # for backward compatibility so each project retains its existing port.
+    digest = hashlib.sha1(os.path.realpath(str(root)).encode(), usedforsecurity=False).hexdigest()
     return PORT_BASE + int(digest, 16) % PORT_SPAN
 
 
