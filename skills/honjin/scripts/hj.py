@@ -120,10 +120,26 @@ def project_root_at(path):
     return cwd
 
 
+def _validate_hj_root(raw):
+    """Validate and canonicalize HJ_ROOT to an existing directory."""
+    if not raw or not raw.strip():
+        raise Fail("invalid HJ_ROOT: empty path")
+    if "\x00" in raw:
+        raise Fail("invalid HJ_ROOT: contains NUL byte")
+    if ".." in Path(raw).parts:
+        raise Fail("invalid HJ_ROOT: path traversal is not allowed")
+    resolved = os.path.realpath(raw)
+    if not resolved.startswith(os.sep) or os.path.commonpath([os.sep, resolved]) != os.sep:
+        raise Fail("invalid HJ_ROOT: must resolve to an absolute path")
+    if not os.path.isdir(resolved):
+        raise Fail(f"invalid HJ_ROOT: directory does not exist: {raw}")
+    return Path(resolved)
+
+
 def project_root():
     """Main checkout (also from a worktree); outside git, the nearest .honjin."""
-    if os.environ.get("HJ_ROOT"):
-        return Path(os.environ["HJ_ROOT"]).resolve()
+    if "HJ_ROOT" in os.environ:
+        return _validate_hj_root(os.environ["HJ_ROOT"])
     return project_root_at(Path.cwd())
 
 
@@ -132,7 +148,9 @@ def slug(text):
 
 
 def honjin_name(root):
-    digest = hashlib.sha1(str(root).encode()).hexdigest()[:4]
+    # Non-cryptographic deterministic identifier; SHA-1 is kept for backward compatibility
+    # with existing pane labels and worktree directory names.
+    digest = hashlib.sha1(str(root).encode(), usedforsecurity=False).hexdigest()[:4]
     return f"hj-{slug(root.name)[:24]}-{digest}"
 
 
@@ -203,15 +221,19 @@ def persist_task(root, squad, name, task_text, source=None):
 
 
 def task_text_from_state(root, state, member_name):
+    root_resolved = Path(root).resolve()
     member = state.get("members", {}).get(member_name, {})
     for path in (member.get("task_file"), state.get("task_file")):
-        if not path:
+        if not path or "\x00" in str(path):
             continue
         p = Path(path)
-        if not p.is_absolute():
-            p = Path(root) / p
-        if p.exists():
-            return p.read_text().strip()
+        try:
+            candidate = (p if p.is_absolute() else root_resolved / p).resolve()
+            candidate.relative_to(root_resolved)
+            if candidate.is_file():
+                return candidate.read_text().strip()
+        except (OSError, ValueError):
+            continue
     return ""
 
 
