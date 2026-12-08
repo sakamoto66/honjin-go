@@ -41,6 +41,20 @@ class Fail(Exception):
     pass
 
 
+class StartupPending(Fail):
+    """An Antigravity startup phase failed but its pane was deliberately retained."""
+
+    def __init__(self, name, pane_id, phase):
+        self.name = name
+        self.pane_id = pane_id
+        self.phase = phase
+        super().__init__(
+            f"Antigravity startup for {name} is pending in pane {pane_id} "
+            f"(phase={phase}); inspect the pane and resolve any trust/approval prompt yourself, "
+            "then use the explicit resume flow"
+        )
+
+
 def run(cmd, check=True, env=None, cwd=None, stdin=None):
     p = subprocess.run(
         [str(c) for c in cmd], capture_output=True, text=True, env=env, cwd=cwd, input=stdin
@@ -503,8 +517,31 @@ def record_spawned_member(root, squad, name, pane_id):
         save_squad(root, state)
 
 
-def spawn(root, name, agent_type, project, anchor, split, model, prompt):
-    """Create a pane, start the member's CLI in it and send the boot prompt. Returns pane_id."""
+def update_startup_state(root, squad, name, pane_id, phase=None, prompt_attempted=False):
+    """Persist pending startup metadata, or clear it after successful initialization."""
+    with squad_lock(root, squad):
+        state = load_squad(root, squad)
+        member_state = state.get("members", {}).get(name)
+        if not member_state:
+            raise Fail(f"cannot save startup state: {name} is not a member of {squad}")
+        if pane_id:
+            member_state["pane_id_last"] = pane_id
+        member_state["label"] = member_label(honjin_name(root), name) or ""
+        if phase is None:
+            for key in ("startup_pending", "startup_phase", "startup_prompt_attempted"):
+                member_state.pop(key, None)
+        else:
+            member_state["startup_pending"] = True
+            member_state["startup_phase"] = phase
+            member_state["startup_prompt_attempted"] = bool(prompt_attempted)
+        save_squad(root, state)
+
+
+def spawn(
+    root, name, agent_type, project, anchor, split, model, prompt,
+    *, pending_callback=None, existing_pane_id=None, start_agent=True, send_prompt=True,
+):
+    """Create/reuse a pane, start the CLI and send the boot prompt. Returns pane_id."""
     honjin = honjin_name(root)
     label = member_label(honjin, name)
     if not label:
@@ -514,32 +551,60 @@ def spawn(root, name, agent_type, project, anchor, split, model, prompt):
     args = []
     if model and agent_type != "opencode":
         args = ["--", "--model", str(model)]
-    pane_id = None
+    pane_id = existing_pane_id
+    created_pane = False
     try:
-        pane_id = herdr(
-            "pane", "split", anchor, "--direction", direction, "--no-focus", "--cwd", str(project)
-        )["pane"]["pane_id"]
-        herdr("pane", "rename", pane_id, label)
-        cmd = [
-            "herdr", "agent", "start", agent_name,
-            "--kind", HERRDR_KINDS.get(agent_type, agent_type), "--pane", pane_id, *args,
-        ]
-        p = run(cmd, check=False)
-        sys.stderr.write(p.stderr)
-        sys.stdout.write(p.stdout)
-        if p.returncode != 0:
-            raise Fail(f"could not start {name} (herdr agent start exit {p.returncode})")
-        p = run(["herdr", "agent", "prompt", pane_id, prompt], check=False)
-        sys.stderr.write(p.stderr)
-        sys.stdout.write(p.stdout)
-        if p.returncode != 0:
-            raise Fail(
-                f"started {name}, but could not send the boot prompt "
-                f"(herdr agent prompt exit {p.returncode})"
-            )
+        if not pane_id:
+            pane_id = herdr(
+                "pane", "split", anchor, "--direction", direction, "--no-focus", "--cwd", str(project)
+            )["pane"]["pane_id"]
+            created_pane = True
+            herdr("pane", "rename", pane_id, label)
+        if pending_callback and start_agent:
+            pending_callback("start", pane_id, False)
+        if start_agent:
+            cmd = [
+                "herdr", "agent", "start", agent_name,
+                "--kind", HERRDR_KINDS.get(agent_type, agent_type), "--pane", pane_id, *args,
+            ]
+            try:
+                p = run(cmd, check=False)
+            except Exception:
+                if agent_type == "antigravity" and pending_callback:
+                    raise StartupPending(name, pane_id, "start") from None
+                raise
+            sys.stderr.write(p.stderr)
+            sys.stdout.write(p.stdout)
+            if p.returncode != 0:
+                if agent_type == "antigravity" and pending_callback:
+                    raise StartupPending(name, pane_id, "start")
+                raise Fail(f"could not start {name} (herdr agent start exit {p.returncode})")
+        if send_prompt:
+            if pending_callback:
+                # Save before sending: a nonzero exit cannot prove the prompt was not delivered.
+                pending_callback("prompt", pane_id, True)
+            try:
+                p = run(["herdr", "agent", "prompt", pane_id, prompt], check=False)
+            except Exception:
+                if agent_type == "antigravity" and pending_callback:
+                    raise StartupPending(name, pane_id, "prompt") from None
+                raise
+            sys.stderr.write(p.stderr)
+            sys.stdout.write(p.stdout)
+            if p.returncode != 0:
+                if agent_type == "antigravity" and pending_callback:
+                    raise StartupPending(name, pane_id, "prompt")
+                raise Fail(
+                    f"started {name}, but could not send the boot prompt "
+                    f"(herdr agent prompt exit {p.returncode})"
+                )
+        if pending_callback:
+            pending_callback(None, pane_id, False)
         return pane_id
+    except StartupPending:
+        raise
     except Exception:
-        if pane_id:
+        if pane_id and created_pane:
             with contextlib.suppress(Fail, json.JSONDecodeError, KeyError, TypeError):
                 herdr("pane", "close", pane_id)
         raise
@@ -557,6 +622,28 @@ def boot_prompt(root, name, role, task):
         f"honjin={honjin_name(root)} root={root} hj={script}\n"
         f"{task}"
     )
+
+
+def print_pending_instructions(squad, name, label, pane_id, workdir, *, prompt_attempted=False):
+    print(
+        f"startup pending: member={name} pane={label} pane_id={pane_id} workdir={workdir}",
+        file=sys.stderr,
+    )
+    print(
+        "Inspect that pane and personally resolve any displayed workspace trust/permission prompt; "
+        "hj will not approve it or send another prompt automatically.",
+        file=sys.stderr,
+    )
+    print(f"then run: hj resume {squad} --dry-run", file=sys.stderr)
+    if prompt_attempted:
+        print(
+            "If the pane confirms the boot prompt was not received, an explicit retry may duplicate "
+            "a prompt that was delivered: hj resume "
+            f"{squad} --member {name} --retry-prompt --yes",
+            file=sys.stderr,
+        )
+    else:
+        print(f"after resolving the prompt, run: hj resume {squad} --yes", file=sys.stderr)
 
 
 def read_task(path):
@@ -763,13 +850,36 @@ def cmd_squad_create(args):
             composed = f"squad={s}\n{task}"
             task_file = persist_task(root, s, name, composed, args.task_file)
             state["task_file"] = task_file
-            state["members"][name] = member(agent_type, workdir, model, root, task_file)
+            member_state = member(agent_type, workdir, model, root, task_file)
+            if agent_type == "antigravity":
+                member_state.update({
+                    "startup_pending": True, "startup_phase": "pane",
+                    "startup_prompt_attempted": False,
+                })
+            state["members"][name] = member_state
             save_squad(root, state)
         try:
-            pane_id = spawn(root, name, agent_type, workdir, root_pane, "v", model,
-                            boot_prompt(root, name, "lead", composed))
+            callback = (
+                lambda phase, pane_id, attempted: update_startup_state(
+                    root, s, name, pane_id, phase, attempted
+                )
+            ) if agent_type == "antigravity" else None
+            prompt = boot_prompt(root, name, "lead", composed)
+            if callback:
+                pane_id = spawn(
+                    root, name, agent_type, workdir, root_pane, "v", model,
+                    prompt, pending_callback=callback,
+                )
+            else:
+                pane_id = spawn(root, name, agent_type, workdir, root_pane, "v", model, prompt)
             record_spawned_member(root, s, name, pane_id)
-        except Fail:
+        except StartupPending as e:
+            print_pending_instructions(
+                s, name, label, e.pane_id, workdir,
+                prompt_attempted=e.phase == "prompt",
+            )
+            raise
+        except Exception:
             with squad_lock(root, s):
                 herdr("workspace", "close", state["workspace"])
                 squad_path(root, s).unlink(missing_ok=True)
@@ -891,12 +1001,42 @@ def cmd_worker(args):
             anchor, split = worker_anchor(root, s, state)
         composed = extra + task
         task_file = persist_task(root, s, name, composed, args.task_file)
-        pane_id = spawn(root, name, agent_type, workdir, anchor, split, model,
-                        boot_prompt(root, name, "worker", composed))
-        with locked_squad(root, s) as state:
-            state["members"][name] = member(agent_type, workdir, model, root, task_file)
-            if not state.get("task_file"):
-                state["task_file"] = task_file
+        member_state = member(agent_type, workdir, model, root, task_file)
+        callback = None
+        if agent_type == "antigravity":
+            member_state.update({
+                "startup_pending": True, "startup_phase": "pane",
+                "startup_prompt_attempted": False,
+            })
+            with locked_squad(root, s) as state:
+                state["members"][name] = member_state
+                if not state.get("task_file"):
+                    state["task_file"] = task_file
+            callback = lambda phase, pane_id, attempted: update_startup_state(
+                root, s, name, pane_id, phase, attempted
+            )
+        try:
+            prompt = boot_prompt(root, name, "worker", composed)
+            pane_id = spawn(
+                root, name, agent_type, workdir, anchor, split, model, prompt,
+                pending_callback=callback,
+            ) if callback else spawn(root, name, agent_type, workdir, anchor, split, model, prompt)
+        except StartupPending as e:
+            print_pending_instructions(
+                s, name, label, e.pane_id, workdir,
+                prompt_attempted=e.phase == "prompt",
+            )
+            raise
+        except Exception:
+            if agent_type == "antigravity":
+                with locked_squad(root, s) as state:
+                    state["members"].pop(name, None)
+            raise
+        if agent_type != "antigravity":
+            with locked_squad(root, s) as state:
+                state["members"][name] = member_state
+                if not state.get("task_file"):
+                    state["task_file"] = task_file
         record_spawned_member(root, s, name, pane_id)
         # A non-unique or unverified label must not be used as an anchor later.
         labeled(label, root)
@@ -1327,6 +1467,23 @@ def member_health(root, state, name, member_state, pane_list=None):
             "pane_id": "", "agent_status": "gone", "session_id": member_state.get("agent_session_id", ""),
             "task_file": member_state.get("task_file", ""), "reason": "no pane for label",
         }
+    if member_state.get("startup_pending"):
+        agent_status = pane.get("agent_status", "")
+        session_id = member_state.get("agent_session_id", "") or pane_agent_session(pane)
+        member_state.setdefault("label", label)
+        member_state["pane_id_last"] = pane.get("pane_id", member_state.get("pane_id_last", ""))
+        if session_id:
+            member_state["agent_session_id"] = session_id
+        member_state["last_seen_status"] = agent_status
+        member_state["last_seen_at"] = now()
+        return {
+            "squad": s, "member": name, "label": label, "status": "startup_pending",
+            "pane_id": pane.get("pane_id", ""), "agent_status": agent_status,
+            "session_id": session_id, "task_file": member_state.get("task_file", ""),
+            "startup_phase": member_state.get("startup_phase", "start"),
+            "prompt_attempted": bool(member_state.get("startup_prompt_attempted")),
+            "reason": "Antigravity startup is pending",
+        }
     alive, agent_status = pane_is_alive(pane)
     # A pane with no agent status is suspicious after reboot; treat as dead/missing agent.
     if pane and not pane.get("agent_status") and not pane_agent_session(pane):
@@ -1392,6 +1549,9 @@ def print_reconcile(rows):
             parts.append(f"session={r['session_id']}")
         if r.get("task_file"):
             parts.append(f"task={r['task_file']}")
+        if r.get("status") == "startup_pending":
+            parts.append(f"phase={r.get('startup_phase', 'start')}")
+            parts.append(f"prompt_attempted={str(bool(r.get('prompt_attempted'))).lower()}")
         if r.get("reason"):
             parts.append(f"reason={r['reason']}")
         print(" ".join(parts))
@@ -1463,6 +1623,10 @@ def resume_anchor(root, state):
 
 def cmd_resume(args):
     require_herdr()
+    if args.retry_prompt and not args.yes:
+        raise Fail("--retry-prompt requires --yes")
+    if args.retry_prompt and not args.member:
+        raise Fail("--retry-prompt requires --member so the ambiguous prompt retry is targeted")
     root = project_root()
     with squad_state(root, args.squad) as state:
         if state.get("status") in FINISHED:
@@ -1507,9 +1671,28 @@ def cmd_resume(args):
             f"  - {r['member']} type={member_state.get('type','')} model={member_state.get('model','') or '-'} "
             f"dir={member_state.get('dir','')} task={task_file} status={r['status']}"
         )
+        if r["status"] == "startup_pending":
+            print(
+                f"    pane={r['label']} pane_id={r['pane_id'] or '-'} workdir={member_state.get('dir','')} "
+                f"phase={r.get('startup_phase','start')}"
+            )
+            print("    inspect pane; user must resolve any displayed trust/approval prompt")
+            if r.get("prompt_attempted"):
+                print(
+                    "    ordinary --yes will not resend this prompt; after inspecting, use "
+                    f"`hj resume {args.squad} --member {r['member']} --retry-prompt --yes` "
+                    "only if a retry is intended "
+                    "(it may duplicate a delivered prompt)"
+                )
+            else:
+                print(f"    after resolving any prompt, run `hj resume {args.squad} --yes`")
     if not args.yes:
         print("dry-run only. Re-run with --yes to start these members. Existing live members are never restarted.")
         return
+    if args.retry_prompt:
+        retry_rows = [r for r in dead if r["member"] == args.member]
+        if len(retry_rows) != 1 or retry_rows[0]["status"] != "startup_pending" or not retry_rows[0].get("prompt_attempted"):
+            raise Fail("--retry-prompt is only valid for a pending member whose prompt delivery was already attempted")
 
     # Recreate herdr workspace if requested and missing.
     if args.recreate_workspace and not workspace_exists_for_squad(state):
@@ -1551,8 +1734,23 @@ def cmd_resume(args):
                         agent_type = latest_member.get("type") or "opencode"
                         model = launch_model(agent_type, latest_member.get("model") or None)
                         project = Path(latest_member.get("dir") or latest.get("workdir") or root)
+                        existing_pane_id = (
+                            health["pane_id"] if health["status"] == "startup_pending" else None
+                        )
+                        startup_phase = health.get("startup_phase", "start")
+                        prompt_attempted = health.get("prompt_attempted", False)
             if skip_msg:
                 print(skip_msg)
+                continue
+            if (
+                health["status"] == "startup_pending" and prompt_attempted
+                and not (args.retry_prompt and name == args.member)
+            ):
+                print(
+                    f"keep pending {name}: prompt delivery is ambiguous; inspect pane "
+                    f"{health['label']} ({health['pane_id']}) and use --member {name} "
+                    "--retry-prompt --yes only if a duplicate may be acceptable"
+                )
                 continue
             if not project.exists():
                 if args.recreate_workspace:
@@ -1574,7 +1772,25 @@ def cmd_resume(args):
                     extra_lines.append(f"role={worker_role}")
             extra = "".join(f"{line}\n" for line in extra_lines)
             prompt = boot_prompt(root, name, role, extra + task)
-            pane_id = spawn(root, name, agent_type, project, anchor, split, model, prompt)
+            callback = (
+                lambda phase, pane_id, attempted: update_startup_state(
+                    root, args.squad, name, pane_id, phase, attempted
+                )
+            ) if agent_type == "antigravity" else None
+            try:
+                pane_id = spawn(
+                    root, name, agent_type, project, anchor, split, model, prompt,
+                    pending_callback=callback,
+                    existing_pane_id=existing_pane_id,
+                    start_agent=(startup_phase != "prompt"),
+                    send_prompt=True,
+                ) if callback else spawn(root, name, agent_type, project, anchor, split, model, prompt)
+            except StartupPending as e:
+                print_pending_instructions(
+                    args.squad, name, label, e.pane_id, project,
+                    prompt_attempted=e.phase == "prompt",
+                )
+                raise
             with locked_squad(root, args.squad) as latest:
                 m = latest["members"][name]
                 m["task_file"] = task_file or m.get("task_file", "")
@@ -2069,6 +2285,10 @@ def main():
     p.add_argument("--member", help="resume only this member")
     p.add_argument("--all", action="store_true", help="resume all dead active members (default when --member is omitted)")
     p.add_argument("--recreate-workspace", action="store_true", help="recreate missing herdr workspace/workdir when safe")
+    p.add_argument(
+        "--retry-prompt", action="store_true",
+        help="explicitly resend an ambiguously delivered boot prompt (may duplicate it; requires --member and --yes)",
+    )
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="show resume plan without starting members (default when --yes is omitted)")
     mode.add_argument("--yes", action="store_true", help="actually start members; without this, show dry-run plan only")
