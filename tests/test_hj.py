@@ -105,7 +105,7 @@ class Launch(unittest.TestCase):
         self.commands.append([str(c) for c in cmd])
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
-    def fake_spawn(self, root, name, agent_type, *args):
+    def fake_spawn(self, root, name, agent_type, *args, **kwargs):
         self.spawned.append((name, agent_type))
         label = f"{hj.honjin_name(root)}:{name}"
         self.created_panes[label] = {
@@ -372,6 +372,105 @@ class AntigravitySettings(unittest.TestCase):
             self.assertEqual(json.loads(settings_path.read_text()), {"trustedWorkspaces": [str(root)]})
 
 
+class SpawnFailureHandling(unittest.TestCase):
+    def run_spawn(self, agent_type, start_code=0, prompt_code=0, *, callback=True):
+        root = Path("/project")
+        calls = []
+
+        def fake_herdr(*args):
+            calls.append(args)
+            if args[:2] == ("pane", "split"):
+                return {"pane": {"pane_id": "p9"}}
+            return {}
+
+        def fake_run(cmd, **kwargs):
+            code = start_code if cmd[2] == "start" else prompt_code
+            return subprocess.CompletedProcess(cmd, code, "", "opaque diagnostic")
+
+        phases = []
+        pending_callback = (
+            lambda phase, pane_id, attempted: phases.append((phase, pane_id, attempted))
+        ) if callback else None
+        with mock.patch.object(hj, "herdr", side_effect=fake_herdr), \
+                mock.patch.object(hj, "run", side_effect=fake_run), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            try:
+                hj.spawn(
+                    root, "abc-lead", agent_type, root, "p0", "v", None, "boot",
+                    pending_callback=pending_callback,
+                )
+            except Exception as error:
+                return error, calls, phases
+        return None, calls, phases
+
+    def test_antigravity_start_failure_retains_pane_and_marks_start_phase(self):
+        error, calls, phases = self.run_spawn("antigravity", start_code=1)
+        self.assertIsInstance(error, hj.StartupPending)
+        self.assertEqual(error.phase, "start")
+        self.assertNotIn(("pane", "close", "p9"), calls)
+        self.assertEqual(phases, [("start", "p9", False)])
+
+    def test_antigravity_prompt_failure_records_attempt_and_retains_pane(self):
+        error, calls, phases = self.run_spawn("antigravity", prompt_code=1)
+        self.assertIsInstance(error, hj.StartupPending)
+        self.assertEqual(error.phase, "prompt")
+        self.assertNotIn(("pane", "close", "p9"), calls)
+        self.assertEqual(phases, [("start", "p9", False), ("prompt", "p9", True)])
+
+    def test_non_antigravity_start_failure_keeps_existing_cleanup(self):
+        error, calls, _phases = self.run_spawn("opencode", start_code=1, callback=False)
+        self.assertIsInstance(error, hj.Fail)
+        self.assertNotIsInstance(error, hj.StartupPending)
+        self.assertIn(("pane", "close", "p9"), calls)
+
+
+class AntigravityPendingStartup(Launch):
+    def test_squad_create_retains_workspace_and_state_after_startup_failure(self):
+        def pending_spawn(root, name, agent_type, *args, **kwargs):
+            kwargs["pending_callback"]("start", "p-lead", False)
+            raise hj.StartupPending(name, "p-lead", "start")
+
+        calls = []
+
+        def herdr(*args):
+            calls.append(args)
+            return self.fake_herdr(*args)
+
+        with mock.patch.object(hj, "spawn", side_effect=pending_spawn), \
+                mock.patch.object(hj, "herdr", side_effect=herdr), \
+                self.assertRaises(SystemExit):
+            self.hj(
+                "squad-create", "abc", "--mission", "m", "--goal", "g",
+                "--task-file", str(self.task), "--type", "antigravity",
+            )
+
+        state = hj.load_squad(self.root, "abc")
+        lead = state["members"]["abc-lead"]
+        self.assertEqual(state["workspace"], "w1")
+        self.assertTrue(lead["startup_pending"])
+        self.assertEqual(lead["pane_id_last"], "p-lead")
+        self.assertEqual(lead["startup_phase"], "start")
+        self.assertTrue((self.root / lead["task_file"]).is_file())
+        self.assertNotIn(("workspace", "close", "w1"), calls)
+
+    def test_worker_pending_member_and_task_are_saved_before_return(self):
+        self.hj("squad-create", "abc", "--mission", "m", "--goal", "g", "--task-file", str(self.task))
+
+        def pending_spawn(root, name, agent_type, *args, **kwargs):
+            kwargs["pending_callback"]("start", "p-worker", False)
+            raise hj.StartupPending(name, "p-worker", "start")
+
+        with mock.patch.object(hj, "spawn", side_effect=pending_spawn), self.assertRaises(SystemExit):
+            self.hj("worker", "abc", "impl", "--task-file", str(self.task), "--type", "antigravity")
+
+        worker = hj.load_squad(self.root, "abc")["members"]["abc-wk-impl"]
+        self.assertTrue(worker["active"])
+        self.assertTrue(worker["startup_pending"])
+        self.assertEqual(worker["pane_id_last"], "p-worker")
+        self.assertTrue((self.root / worker["task_file"]).is_file())
+
+
 class PaneRoles(unittest.TestCase):
     def test_project_root_at_resolves_git_worktree(self):
         git_dir = subprocess.CompletedProcess([], 0, "/workspace/project/.git\n", "")
@@ -538,8 +637,10 @@ class ReconcileResume(unittest.TestCase):
         (self.root / ".honjin" / "pmo" / "prompts").mkdir(parents=True)
         self.honjin = hj.honjin_name(self.root)
         self.panes = []
+        self.herdr_calls = []
         patches = [
             mock.patch.object(hj, "project_root", return_value=self.root),
+            mock.patch.object(hj, "pane_project_root", return_value=self.root),
             mock.patch.object(hj, "panes", side_effect=lambda: self.panes),
             mock.patch.object(hj, "herdr", side_effect=self.fake_herdr),
             mock.patch.object(hj, "run", side_effect=self.fake_run),
@@ -556,6 +657,7 @@ class ReconcileResume(unittest.TestCase):
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     def fake_herdr(self, *args):
+        self.herdr_calls.append(args)
         if args[:2] == ("pane", "get"):
             for pane in self.panes:
                 if pane["pane_id"] == args[2]:
@@ -572,6 +674,33 @@ class ReconcileResume(unittest.TestCase):
     def write_squad(self, state):
         hj.save_squad(self.root, state)
         return state
+
+    def write_pending_worker(self, phase="start", prompt_attempted=False):
+        lead_task = hj.persist_task(self.root, "abc", "abc-lead", "lead task")
+        worker_task = hj.persist_task(self.root, "abc", "abc-wk-impl", "squad=abc\nrole=impl\nworker task")
+        self.write_squad({
+            "squad": "abc", "mission": "m", "status": "working", "created": "2026-01-01 00:00",
+            "goals": [{"text": "g", "done": False}], "note": "", "waiting_on_user": "",
+            "members": {
+                "abc-lead": {
+                    "type": "opencode", "dir": str(self.root), "model": "", "active": True,
+                    "task_file": lead_task, "label": f"{self.honjin}:abc-lead",
+                },
+                "abc-wk-impl": {
+                    "type": "antigravity", "dir": str(self.root), "model": "", "active": True,
+                    "task_file": worker_task, "label": f"{self.honjin}:abc-wk-impl",
+                    "pane_id_last": "p-worker", "startup_pending": True, "startup_phase": phase,
+                    "startup_prompt_attempted": prompt_attempted,
+                },
+            },
+            "workdir": str(self.root), "branch": "", "reports": [], "workspace": "w1",
+        })
+        self.panes = [
+            {"pane_id": "p-lead", "label": f"{self.honjin}:abc-lead", "cwd": str(self.root),
+             "agent_status": "idle"},
+            {"pane_id": "p-worker", "label": f"{self.honjin}:abc-wk-impl", "cwd": str(self.root),
+             "agent_status": "blocked"},
+        ]
 
     def test_reconcile_reports_pane_missing_and_dead_agent(self):
         task = self.root / ".honjin" / "pmo" / "prompts" / "abc-lead.md"
@@ -690,6 +819,82 @@ class ReconcileResume(unittest.TestCase):
         # lead was alive at plan time and must not be spawned
         self.assertNotIn("abc-lead", [s[0] for s in spawned])
         rec.assert_called_once()
+
+    def test_resume_dry_run_shows_pending_blocked_pane_without_spawning(self):
+        self.write_pending_worker()
+        with mock.patch.object(hj, "spawn", side_effect=AssertionError("should not spawn")), \
+                mock.patch.object(sys, "argv", ["hj.py", "resume", "abc", "--dry-run", "--member", "abc-wk-impl"]), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            hj.main()
+        text = out.getvalue()
+        self.assertIn("status=startup_pending", text)
+        self.assertIn("pane_id=p-worker", text)
+        self.assertIn("user must resolve", text)
+
+    def test_resume_continues_pending_start_in_same_blocked_pane_once(self):
+        self.write_pending_worker()
+        with mock.patch.object(sys, "argv", ["hj.py", "resume", "abc", "--yes", "--member", "abc-wk-impl"]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            hj.main()
+
+        self.assertEqual([cmd[2] for cmd in self.commands], ["start", "prompt"])
+        self.assertEqual(self.commands[0][self.commands[0].index("--pane") + 1], "p-worker")
+        self.assertFalse(any(call[:2] == ("pane", "split") for call in self.herdr_calls))
+        worker = hj.load_squad(self.root, "abc")["members"]["abc-wk-impl"]
+        self.assertFalse(worker.get("startup_pending", False))
+
+    def test_ambiguous_prompt_is_not_retried_without_explicit_retry(self):
+        self.write_pending_worker(phase="prompt", prompt_attempted=True)
+        with mock.patch.object(sys, "argv", ["hj.py", "resume", "abc", "--yes", "--member", "abc-wk-impl"]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            hj.main()
+        self.assertEqual(self.commands, [])
+        self.assertTrue(hj.load_squad(self.root, "abc")["members"]["abc-wk-impl"]["startup_pending"])
+
+    def test_explicit_prompt_retry_failure_stays_pending_and_reuses_pane(self):
+        self.write_pending_worker(phase="prompt", prompt_attempted=True)
+
+        def fail_prompt(cmd, **kwargs):
+            self.commands.append([str(c) for c in cmd])
+            if cmd[:3] == ["herdr", "agent", "prompt"]:
+                return subprocess.CompletedProcess(cmd, 1, "", "untrusted diagnostic")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(hj, "run", side_effect=fail_prompt), \
+                mock.patch.object(sys, "argv", [
+                    "hj.py", "resume", "abc", "--member", "abc-wk-impl",
+                    "--retry-prompt", "--yes",
+                ]), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                hj.main()
+
+        self.assertEqual([cmd[2] for cmd in self.commands], ["prompt"])
+        self.assertEqual(self.commands[0][3], "p-worker")
+        self.assertFalse(any(call[:2] == ("pane", "split") for call in self.herdr_calls))
+        worker = hj.load_squad(self.root, "abc")["members"]["abc-wk-impl"]
+        self.assertTrue(worker["startup_pending"])
+        self.assertTrue(worker["startup_prompt_attempted"])
+
+    def test_explicit_prompt_retry_success_clears_pending(self):
+        self.write_pending_worker(phase="prompt", prompt_attempted=True)
+        with mock.patch.object(sys, "argv", [
+            "hj.py", "resume", "abc", "--member", "abc-wk-impl",
+            "--retry-prompt", "--yes",
+        ]), contextlib.redirect_stdout(io.StringIO()):
+            hj.main()
+        self.assertEqual([cmd[2] for cmd in self.commands], ["prompt"])
+        worker = hj.load_squad(self.root, "abc")["members"]["abc-wk-impl"]
+        self.assertFalse(worker.get("startup_pending", False))
+
+    def test_retry_prompt_requires_explicit_yes_and_single_member(self):
+        for argv in (
+            ["hj.py", "resume", "abc", "--retry-prompt"],
+            ["hj.py", "resume", "abc", "--retry-prompt", "--yes"],
+        ):
+            with mock.patch.object(sys, "argv", argv), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    hj.main()
 
     def test_init_warns_but_does_not_restart(self):
         task = self.root / ".honjin" / "pmo" / "prompts" / "abc-lead.md"
