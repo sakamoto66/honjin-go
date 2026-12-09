@@ -1,6 +1,6 @@
-"""honjin Report UI: a read-only local web server for .honjin/ and registered artifacts.
+"""kakuyoku Report UI: a read-only local web server for .kakuyoku/ and registered artifacts.
 
-Python standard library only (3.9+). hj.py loads this file lazily for `ui`, `artifact` and
+Python standard library only (3.9+). ky.py loads this file lazily for `ui`, `artifact` and
 `dashboard --watch`, so a problem here never stops the other commands.
 Every page reads the files again; nothing is built or cached.
 """
@@ -31,7 +31,7 @@ PORT_TRIES = 20  # following ports tried when the project's own port is busy
 VIEW_LIMIT = 2 * 1024 * 1024  # bytes shown on a page; larger files show their head, unformatted
 
 # Registered paths may pass through these dot folders (the documents and the squads' worktrees).
-DOT_ALLOWED = (".honjin", ".honjin-wt")
+DOT_ALLOWED = (".kakuyoku", ".kakuyoku-wt")
 # Shared and system folders that cannot be the served base themselves (folders below them can).
 SHARED_BASES = ("/tmp", "/var/tmp", "/etc", "/proc", "/sys", "/dev", "/mnt")
 DRIVE_ROOT = re.compile(r"/mnt/[A-Za-z]")
@@ -122,7 +122,7 @@ def real_home():
 
 
 def data_dir(root):
-    return os.path.join(str(root), ".honjin")
+    return os.path.join(str(root), ".kakuyoku")
 
 
 def hidden(name):
@@ -186,8 +186,8 @@ def _check_target(path):
 
 
 def wt_home():
-    """The squads' worktrees, as hj.py places them (HJ_WT_HOME or ~/.honjin-wt)."""
-    return os.path.realpath(os.environ.get("HJ_WT_HOME") or os.path.expanduser("~/.honjin-wt"))
+    """The squads' worktrees, as ky.py places them (HJ_WT_HOME or ~/.kakuyoku-wt)."""
+    return os.path.realpath(os.environ.get("HJ_WT_HOME") or os.path.expanduser("~/.kakuyoku-wt"))
 
 
 def dot_folder(real):
@@ -266,7 +266,7 @@ def remove_artifact(root, number):
 
 
 class DocRoot:
-    """A served folder: .honjin/ or one artifact. URLs are <prefix>v/<rel> and <prefix>r/<rel>."""
+    """A served folder: .kakuyoku/ or one artifact. URLs are <prefix>v/<rel> and <prefix>r/<rel>."""
 
     def __init__(self, base, view, raw, label, only=None):
         self.base = os.path.realpath(base)
@@ -391,7 +391,7 @@ def page(project, title, body, scripts=()):
 <link rel="stylesheet" href="/_ui/style.css">
 {tags}</head>
 <body{content_lang(project, body)}>
-<header><a class="home" href="/">{esc(project)}</a><span class="sub">honjin Report UI</span></header>
+<header><a class="home" href="/">{esc(project)}</a><span class="sub">kakuyoku Report UI</span></header>
 <main>
 {body}
 </main>
@@ -514,7 +514,7 @@ def open_browser(url):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "hj-report-ui"
+    server_version = "ky-report-ui"
     sys_version = ""
     timeout = 30  # a connection that sends nothing does not hold its thread for ever
 
@@ -781,7 +781,7 @@ class Handler(BaseHTTPRequestHandler):
         return states, errors
 
     def doc_link(self, path, label=None):
-        """Link to a path inside .honjin/ (absolute or relative to root), else plain text."""
+        """Link to a path inside .kakuyoku/ (absolute or relative to root), else plain text."""
         try:
             p = path if os.path.isabs(path) else os.path.join(self.server.root, path)
             real = os.path.realpath(p)
@@ -947,7 +947,7 @@ class Handler(BaseHTTPRequestHandler):
                 summary = esc(i.get("title", ""))
                 cell = (f"<details><summary>{summary}</summary><pre class='wrap'>{esc(detail)}</pre></details>"
                         if detail else summary)
-                rows.append([esc(f"HJ-{i.get('id')}"), cell, esc(i.get("from", "")), esc(state),
+                rows.append([esc(f"KY-{i.get('id')}"), cell, esc(i.get("from", "")), esc(state),
                              esc(i.get("updated", ""))])
             out.append(f"<h3>{title} {len(rows)}</h3>")
             out.append(table(["No.", "Title", "From", "Status", "Updated"], rows) if rows else note("None"))
@@ -984,7 +984,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve_forever(root, port=None):
-    """`hj ui`: run in the foreground until Ctrl+C."""
+    """`ky ui`: run in the foreground until Ctrl+C."""
     server = make_server(root, port)
     print(f"Report UI: {server.url}  (Ctrl+C to stop)", flush=True)
     try:
