@@ -544,6 +544,7 @@ def update_startup_state(root, squad, name, pane_id, phase=None, prompt_attempte
 
 TRUST_QUESTION = "Do you trust the contents of this project?"
 TRUST_YES = "Yes, I trust this folder"
+TRUST_BODY = "Antigravity CLI requires permission to read, edit, and execute files here."
 TRUST_SELECTED = re.compile(r"^\s*[❯>›»●→▶*-]\s*(?:\d+[.)]\s*)?" + re.escape(TRUST_YES))
 OTHER_PROMPT = re.compile(
     r"\(y/n\)|\[y/N\]|allow (?:this|once|always)|do you want to|permission|approve|run this command",
@@ -566,7 +567,8 @@ def trust_screen_is_default_yes(text):
     """Exact Workspace Trust dialog with 'Yes, I trust this folder' preselected, and no other prompt."""
     if TRUST_QUESTION not in text or TRUST_YES not in text:
         return False
-    if OTHER_PROMPT.search(text.replace(TRUST_QUESTION, "")):
+    known = "\n".join(l for l in text.splitlines() if l.strip() != TRUST_BODY)
+    if OTHER_PROMPT.search(known.replace(TRUST_QUESTION, "")):
         return False
     return any(TRUST_SELECTED.match(line) for line in text.splitlines())
 

@@ -379,6 +379,14 @@ TRUST_SCREEN = (
     "    2. No, exit\n"
 )
 
+REAL_TRUST_SCREEN = (
+    "Accessing workspace:\n\n/work/trs/impl\n\n"
+    "Do you trust the contents of this project?\n\n"
+    "Antigravity CLI requires permission to read, edit, and execute files here.\n\n"
+    "> Yes, I trust this folder\n  No, exit\n\n"
+    "  \u2191/\u2193 Navigate \u00b7 enter Confirm\n"
+)
+
 
 class WorkspaceTrustAutoApprove(unittest.TestCase):
     def setUp(self):
@@ -429,6 +437,17 @@ class WorkspaceTrustAutoApprove(unittest.TestCase):
         self.assertEqual(self.subs(calls), ["start", "read", "send-keys", "wait", "prompt"])
         self.assertEqual(phases[-1][0], None)
         self.assertIn("auto-approved", err)
+
+    def test_real_screen_fixture_is_approved(self):
+        error, calls, _p, _e = self.spawn(screen=REAL_TRUST_SCREEN)
+        self.assertIsNone(error)
+        self.assertEqual(self.subs(calls), ["start", "read", "send-keys", "wait", "prompt"])
+
+    def test_real_screen_with_extra_permission_text_rejected(self):
+        screen = REAL_TRUST_SCREEN + "Grant permission to run commands?\n"
+        error, calls, _p, _e = self.spawn(screen=screen)
+        self.assertIsNotNone(error)
+        self.assertNotIn("send-keys", self.subs(calls))
 
     def test_outside_wt_home_not_approved(self):
         outside = self.base / "other"
