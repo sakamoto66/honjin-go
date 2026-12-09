@@ -624,6 +624,72 @@ class SpawnFailureHandling(unittest.TestCase):
         self.assertIn(("pane", "close", "p9"), calls)
 
 
+class TrustApprovalAntigravityOnly(unittest.TestCase):
+    """Workspace Trust auto-approval must never run for non-Antigravity agents."""
+
+    def run_spawn(self, agent_type, *, start_code=0, callback=True, **kwargs):
+        root = Path("/project")
+        herdr_calls = []
+        run_calls = []
+
+        def fake_herdr(*args):
+            herdr_calls.append(args)
+            if args[:2] == ("pane", "split"):
+                return {"pane": {"pane_id": "p9"}}
+            return {}
+
+        def fake_run(cmd, **kw):
+            run_calls.append(list(cmd))
+            code = start_code if cmd[2] == "start" else 0
+            return subprocess.CompletedProcess(cmd, code, "", "")
+
+        cb = (lambda *a: None) if callback else None
+        with mock.patch.object(hj, "herdr", side_effect=fake_herdr), \
+                mock.patch.object(hj, "run", side_effect=fake_run), \
+                mock.patch.object(hj, "approve_workspace_trust") as approve, \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            try:
+                hj.spawn(
+                    root, "abc-lead", agent_type, root, "p0", "v", None, "boot",
+                    pending_callback=cb, **kwargs,
+                )
+            except Exception:
+                pass
+        return approve, run_calls
+
+    def assert_no_trust_control(self, approve, run_calls):
+        approve.assert_not_called()
+        subs = [c[2] for c in run_calls if len(c) > 2 and c[:2] == ["herdr", "agent"]]
+        self.assertNotIn("read", subs)
+        self.assertNotIn("send-keys", subs)
+
+    def test_start_failure_never_approves_for_non_antigravity(self):
+        for agent_type in ("claude-code", "opencode"):
+            for callback in (True, False):
+                with self.subTest(agent_type=agent_type, callback=callback):
+                    approve, run_calls = self.run_spawn(agent_type, start_code=1, callback=callback)
+                    self.assert_no_trust_control(approve, run_calls)
+
+    def test_resume_never_approves_for_non_antigravity(self):
+        for agent_type in ("claude-code", "opencode"):
+            for callback in (True, False):
+                with self.subTest(agent_type=agent_type, callback=callback):
+                    approve, run_calls = self.run_spawn(
+                        agent_type, callback=callback, existing_pane_id="p1",
+                        start_agent=False, send_prompt=True,
+                    )
+                    self.assert_no_trust_control(approve, run_calls)
+
+    def test_antigravity_still_approves_on_start_failure_and_resume(self):
+        approve, _ = self.run_spawn("antigravity", start_code=1)
+        approve.assert_called_once()
+        approve, _ = self.run_spawn(
+            "antigravity", existing_pane_id="p1", start_agent=False, send_prompt=True,
+        )
+        approve.assert_called_once()
+
+
 class AntigravityPendingStartup(Launch):
     def test_squad_create_retains_workspace_and_state_after_startup_failure(self):
         def pending_spawn(root, name, agent_type, *args, **kwargs):
