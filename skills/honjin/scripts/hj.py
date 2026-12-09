@@ -263,6 +263,22 @@ def panes():
     return herdr("pane", "list")["panes"]
 
 
+def panes_in_workspace(workspace_id):
+    """List only panes in a known workspace; never fall back to the global pane list."""
+    response = herdr("pane", "list", "--workspace", workspace_id)
+    listed = response.get("panes", [])
+    if not isinstance(listed, list):
+        raise Fail(f"could not list panes for workspace {workspace_id}")
+    return [
+        pane for pane in listed
+        if isinstance(pane, dict)
+        and isinstance(pane.get("pane_id"), str)
+        and pane["pane_id"].strip()
+        and pane["pane_id"] == pane["pane_id"].strip()
+        and (pane.get("workspace_id") is None or pane.get("workspace_id") == workspace_id)
+    ]
+
+
 def role_label(honjin, role, squad=None):
     """Herdr pane label: <honjin>:<role> or <honjin>:<squad>-<role>."""
     return f"{honjin}:{squad}-{role}" if squad else f"{honjin}:{role}"
@@ -1668,12 +1684,7 @@ def resume_anchor(root, state):
     workspace_panes = None
     if ws:
         try:
-            response_panes = herdr("pane", "list", "--workspace", ws).get("panes", [])
-            workspace_panes = [
-                pane for pane in response_panes
-                if isinstance(pane, dict)
-                and (pane.get("workspace_id") is None or pane.get("workspace_id") == ws)
-            ]
+            workspace_panes = panes_in_workspace(ws)
         except Exception:
             workspace_panes = []
     # prefer existing lead pane
@@ -1724,7 +1735,7 @@ def cmd_resume(args):
     with squad_state(root, args.squad) as state:
         if state.get("status") in FINISHED:
             raise Fail(f"squad {args.squad} is {state['status']}")
-    pane_list = panes()
+    pane_list = panes_in_workspace(state["workspace"]) if state.get("workspace") else panes()
     rows = []
     for name, member_state in state.get("members", {}).items():
         if not member_state.get("active"):
@@ -1808,11 +1819,14 @@ def cmd_resume(args):
         if not label:
             raise Fail(f"{name} is not a valid member role")
         with role_lock(root, label):
-            # Re-check liveness just before spawn without holding squad_lock across panes().
-            current_panes = panes()
+            # Re-check liveness just before spawn without holding squad_lock across pane queries.
+            workspace_id = state.get("workspace")
+            current_panes = panes_in_workspace(workspace_id) if workspace_id else panes()
             skip_msg = None
             with squad_lock(root, args.squad):
                 latest = load_squad(root, args.squad)
+                if latest.get("workspace") != workspace_id:
+                    raise Fail("squad workspace changed during resume; retry after reconciling")
                 latest_member = latest.get("members", {}).get(name, {})
                 if not latest_member.get("active"):
                     skip_msg = f"skip {name}: no longer active"

@@ -1173,7 +1173,9 @@ class ReconcileResume(unittest.TestCase):
         worker = hj.load_squad(self.root, "abc")["members"]["abc-wk-impl"]
         self.assertFalse(worker.get("startup_pending", False))
 
-    def run_recreated_workspace_resume(self, pane_list, foreign_lead=False):
+    def run_recreated_workspace_resume(
+        self, pane_list, foreign_lead=False, resume_worker=True, workspace_root=None
+    ):
         workdir = self.root / "recreated-workdir"
         task_file = hj.persist_task(self.root, "abc", "abc-lead", "lead task")
         members = {
@@ -1182,7 +1184,7 @@ class ReconcileResume(unittest.TestCase):
                 "task_file": task_file, "label": f"{self.honjin}:abc-lead",
             },
         }
-        if foreign_lead:
+        if foreign_lead and resume_worker:
             worker_task = hj.persist_task(self.root, "abc", "abc-wk-impl", "worker task")
             members["abc-lead"]["dir"] = str(self.root)
             members["abc-wk-impl"] = {
@@ -1206,12 +1208,17 @@ class ReconcileResume(unittest.TestCase):
         def fake_herdr(*args):
             calls.append(args)
             if args[:2] == ("workspace", "list"):
-                return {"workspaces": [{"workspace_id": "w2"}] if created["workspace"] else []}
+                if not created["workspace"]:
+                    return {"workspaces": []}
+                workspace = {"workspace_id": "w2"}
+                if workspace_root:
+                    workspace["root_pane_id"] = workspace_root
+                return {"workspaces": [workspace]}
             if args[:2] == ("workspace", "create"):
                 created["workspace"] = True
                 return {"workspace": {"workspace_id": "w2"}}
             if args[:2] == ("pane", "list"):
-                return {"panes": pane_list}
+                return {"panes": pane_list if args[-1] == "w2" else []}
             return {}
 
         spawned = []
@@ -1252,9 +1259,90 @@ class ReconcileResume(unittest.TestCase):
         )
 
         self.assertIsNone(error)
-        self.assertEqual(spawned, [("abc-wk-impl", "p-anchor")])
+        self.assertEqual(
+            spawned, [("abc-lead", "p-anchor"), ("abc-wk-impl", "p-anchor")]
+        )
         self.assertIn(("pane", "list", "--workspace", "w2"), calls)
         self.assertNotIn(("pane", "list"), calls)
+
+    def test_resume_recreated_workspace_restarts_lead_missing_from_target_workspace(self):
+        calls, spawned, error, _stderr = self.run_recreated_workspace_resume(
+            [{"pane_id": "p-new-root", "workspace_id": "w2"}],
+            foreign_lead=True,
+            resume_worker=False,
+            workspace_root="p-new-root",
+        )
+
+        self.assertIsNone(error)
+        self.assertEqual(spawned, [("abc-lead", "p-new-root")])
+        self.assertIn(("pane", "list", "--workspace", "w1"), calls)
+        self.assertIn(("pane", "list", "--workspace", "w2"), calls)
+        self.assertNotIn(("pane", "list"), calls)
+
+    def test_resume_pending_pane_outside_recreated_workspace_is_not_reused(self):
+        workdir = self.root / "recreated-workdir"
+        task_file = hj.persist_task(
+            self.root, "abc", "abc-wk-impl", "squad=abc\nrole=impl\nworker task"
+        )
+        self.write_squad({
+            "squad": "abc", "mission": "m", "status": "working", "created": "2026-01-01 00:00",
+            "goals": [{"text": "g", "done": False}], "note": "", "waiting_on_user": "",
+            "members": {
+                "abc-wk-impl": {
+                    "type": "antigravity", "dir": str(workdir), "model": "", "active": True,
+                    "task_file": task_file, "label": f"{self.honjin}:abc-wk-impl",
+                    "pane_id_last": "p-old-pending", "startup_pending": True,
+                    "startup_phase": "start", "startup_prompt_attempted": False,
+                },
+            },
+            "workdir": str(workdir), "branch": "", "reports": [], "workspace": "w1",
+        })
+        self.panes = [{
+            "pane_id": "p-old-pending", "label": f"{self.honjin}:abc-wk-impl",
+            "cwd": str(self.root), "agent_status": "idle", "workspace_id": "w1",
+        }]
+        calls = []
+        created = {"workspace": False}
+
+        def fake_herdr(*args):
+            calls.append(args)
+            if args[:2] == ("workspace", "list"):
+                return {
+                    "workspaces": [
+                        {"workspace_id": "w2", "root_pane_id": "p-anchor"}
+                    ] if created["workspace"] else []
+                }
+            if args[:2] == ("workspace", "create"):
+                created["workspace"] = True
+                return {"workspace": {"workspace_id": "w2"}}
+            if args[:2] == ("pane", "list"):
+                return {"panes": [{"pane_id": "p-anchor", "workspace_id": "w2"}]
+                        if args[-1] == "w2" else []}
+            if args[:2] == ("pane", "split"):
+                return {"pane": {"pane_id": "p-replacement"}}
+            if args[:2] == ("pane", "rename"):
+                return {}
+            return {}
+
+        with mock.patch.object(hj, "herdr", side_effect=fake_herdr), \
+                mock.patch.object(hj, "record_spawned_member"), \
+                mock.patch.object(sys, "argv", [
+                    "hj.py", "resume", "abc", "--yes", "--recreate-workspace",
+                ]), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            hj.main()
+
+        self.assertIn(("pane", "list", "--workspace", "w1"), calls)
+        self.assertIn(("pane", "list", "--workspace", "w2"), calls)
+        self.assertNotIn(("pane", "list"), calls)
+        self.assertIn(("pane", "split", "p-anchor", "--direction", "down", "--no-focus",
+                       "--cwd", str(workdir)), calls)
+        self.assertEqual([cmd[2] for cmd in self.commands], ["start", "prompt"])
+        self.assertEqual(self.commands[0][self.commands[0].index("--pane") + 1], "p-replacement")
+        self.assertEqual(self.commands[1][3], "p-replacement")
+        self.assertNotIn("p-old-pending", self.commands[1])
+        worker = hj.load_squad(self.root, "abc")["members"]["abc-wk-impl"]
+        self.assertFalse(worker.get("startup_pending", False))
 
     def test_resume_recreated_workspace_fails_without_valid_workspace_pane(self):
         calls, spawned, error, stderr = self.run_recreated_workspace_resume([
