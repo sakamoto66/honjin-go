@@ -48,9 +48,9 @@ Use `--no-worktree` for no-code missions. Pick lead model by difficulty; omit `-
 
 - Send honjin messages with `hj send` only. Keep requests/decisions in messages and records (`hj state`, reports, `state.md`).
 - Answer lead questions within the request. pm does not decide user-visible behavior additions/changes. For permission-needed actions, ask user with situation/options/recommendation/what can proceed without waiting; return answer verbatim.
-- Lead discusses spec directly with user. When lead reports waiting, tell user which herdr workspace/pane is waiting.
+- Lead discusses spec directly with user. When receiving lead's wait-for-user `[report]` or an `[auto-monitor]` blocked alert, output only a brief plain-text notice telling the user which herdr workspace/pane is waiting. Do NOT re-ask the question, re-present options, or invoke any interactive question UI (`ask_question`, `AskUserQuestion`, etc.) in the `pm` pane.
 - While waiting for user, lead sets `--waiting-user`; lead clears it after answer.
-- On `[auto-monitor]`, inspect with `hj dashboard` and `herdr agent read` (or `herdr pane list`). If blocked on permission/question prompt, tell user which herdr pane/workspace is waiting.
+- On `[auto-monitor]`, inspect with `hj dashboard` and `herdr agent read` (or `herdr pane list`). If blocked on a permission/question prompt, notify the user in plain text only (workspace/pane only, no question UI or re-asking).
 - If a PR addressing an issue was closed without merge, tell pmo.
 
 ## Artifacts for user viewing

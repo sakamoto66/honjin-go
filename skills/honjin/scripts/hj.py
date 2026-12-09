@@ -35,6 +35,11 @@ SQUAD_STATES = ("planning", "working", "review", "waiting_user", "done", "aborte
 FINISHED = ("done", "aborted", "closed")
 ROW_WIDTH = 3
 STALL_SECONDS = 600
+QUEUE_TTL_SECONDS = 1800
+QUEUE_QUIET_SECONDS = 4.0
+QUEUE_POLL_INTERVAL = 2.0
+QUEUE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_QUEUE_SEQ = 0
 
 
 class Fail(Exception):
@@ -1802,10 +1807,11 @@ def cmd_resume(args):
 
 
 
-def snapshot(root):
+def snapshot(root, pane_list=None):
     """Join squad state files with what herdr sees now."""
     honjin = honjin_name(root)
-    pane_list = panes()
+    if pane_list is None:
+        pane_list = panes()
     rows, alerts = [], []
     for state in all_squads(root):
         if state["status"] == "closed":
@@ -1832,6 +1838,12 @@ def snapshot(root):
         if state["waiting_on_user"]:
             alerts.append((s, "user", state["waiting_on_user"]))
         rows.append((state, members))
+    for item in _load_queue_items(queue_failed_dir(root)):
+        alerts.append((
+            "queue",
+            item.get("to", "?"),
+            f"message {item.get('id', '?')} failed ({item.get('last_reason') or 'unknown'})",
+        ))
     return rows, alerts
 
 
@@ -1990,8 +2002,283 @@ def sender_name(root):
     return label[len(prefix):]
 
 
-def send_message(root, to, body, sender=None):
-    """Deliver a message to a member's pane with `herdr agent prompt`."""
+# ---------- message queue ----------
+
+
+def queue_dir(root):
+    return data_dir(root) / "pmo" / "queue"
+
+
+def queue_failed_dir(root):
+    return queue_dir(root) / "failed"
+
+
+def validate_queue_id(msg_id):
+    if not isinstance(msg_id, str) or not QUEUE_ID_RE.fullmatch(msg_id):
+        raise Fail(f"invalid queue id: {msg_id!r}")
+    return msg_id
+
+
+def queue_item_path(root, msg_id, *, failed=False):
+    validate_queue_id(msg_id)
+    base = queue_failed_dir(root) if failed else queue_dir(root)
+    return base / f"{msg_id}.json"
+
+
+def new_queue_id(now_ts=None):
+    global _QUEUE_SEQ
+    _QUEUE_SEQ += 1
+    ts = time.time() if now_ts is None else now_ts
+    return f"{int(ts * 1_000_000):016d}-{os.getpid()}-{_QUEUE_SEQ:04d}-{os.urandom(3).hex()}"
+
+
+def _atomic_write_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}.{os.urandom(3).hex()}")
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        os.replace(tmp, path)
+    except Exception:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
+
+
+@contextlib.contextmanager
+def queue_lock(root):
+    """Serialize queue file updates across hj processes."""
+    with _file_lock(hashed_lock_path(root, "queue", "main")):
+        yield
+
+
+def queue_worker_lock_path(root):
+    return hashed_lock_path(root, "queue-worker", "main")
+
+
+def _iter_queue_files(directory):
+    if not directory.is_dir():
+        return []
+    return sorted(
+        p for p in directory.iterdir()
+        if p.is_file() and p.suffix == ".json" and not p.name.startswith(".") and QUEUE_ID_RE.fullmatch(p.stem)
+    )
+
+
+def _load_queue_items(directory):
+    items = []
+    for path in _iter_queue_files(directory):
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        msg_id = data.get("id")
+        if not isinstance(msg_id, str) or not QUEUE_ID_RE.fullmatch(msg_id):
+            continue
+        items.append(data)
+    items.sort(key=lambda item: (item.get("created_at", 0), item.get("id", "")))
+    return items
+
+
+def has_pending_queue(root, to=None):
+    if to is None:
+        return bool(_iter_queue_files(queue_dir(root)))
+    return any(item.get("to") == to for item in _load_queue_items(queue_dir(root)))
+
+
+def enqueue_message(root, to, body, sender=None, *, reason="queued", timeout=None, now_fn=None):
+    ts = (now_fn or time.time)()
+    ttl = QUEUE_TTL_SECONDS if timeout is None else timeout
+    msg_id = new_queue_id(ts)
+    item = {
+        "id": msg_id,
+        "to": to,
+        "sender": sender,
+        "body": body,
+        "created_at": ts,
+        "expires_at": ts + ttl,
+        "attempts": 0,
+        "last_reason": reason,
+        "last_attempt_at": None,
+    }
+    _atomic_write_json(queue_item_path(root, msg_id), item)
+    return item
+
+
+def _move_queue_item_to_failed(root, item, reason, now_ts):
+    failed_item = dict(item, last_reason=reason, failed_at=now_ts)
+    _atomic_write_json(queue_item_path(root, item["id"], failed=True), failed_item)
+    queue_item_path(root, item["id"]).unlink(missing_ok=True)
+
+
+def _is_agent_blocked(proc):
+    return "agent_blocked" in f"{proc.stderr or ''}\n{proc.stdout or ''}".lower()
+
+
+def read_pane_visible_hash(pane_id):
+    p = run(["herdr", "pane", "read", pane_id, "--source", "visible"], check=False)
+    if p.returncode != 0:
+        return None
+    raw = p.stdout
+    stripped = raw.strip()
+    if stripped.startswith("{"):
+        with contextlib.suppress(ValueError, TypeError):
+            data = json.loads(stripped)
+            res = data.get("result") if isinstance(data, dict) else None
+            if isinstance(res, dict):
+                for key in ("text", "content", "output", "screen"):
+                    if isinstance(res.get(key), str):
+                        raw = res[key]
+                        break
+            elif isinstance(res, str):
+                raw = res
+    return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()
+
+
+def start_queue_drainer(root):
+    """Spawn a single detached queue drainer unless one already holds the worker lock."""
+    try:
+        with _file_lock(queue_worker_lock_path(root), blocking=False):
+            pass
+    except Fail:
+        return False
+    env = os.environ.copy()
+    env["HJ_ROOT"] = str(root)
+    subprocess.Popen(
+        [sys.executable, str(SCRIPT), "queue", "drain", "--daemon"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        close_fds=True,
+        env=env,
+    )
+    return True
+
+
+def _save_deferred_item(root, item, reason, now_ts):
+    item["last_reason"] = reason
+    item["last_attempt_at"] = now_ts
+    _atomic_write_json(queue_item_path(root, item["id"]), item)
+
+
+def drain_queue_once(
+    root, *, pane_list=None, screen_state=None, quiet_seconds=QUEUE_QUIET_SECONDS, now_fn=None
+):
+    """Attempt one recipient-scoped FIFO pass over pending queued messages."""
+    now_fn = now_fn or time.time
+    if screen_state is None:
+        screen_state = {}
+    with queue_lock(root):
+        items = _load_queue_items(queue_dir(root))
+        if not items:
+            return {"delivered": 0, "deferred": 0, "failed": 0, "pending": 0}
+        if pane_list is None:
+            pane_list = panes()
+        honjin = honjin_name(root)
+        delivered = deferred = failed = 0
+        seen_recipients = set()
+        for item in items:
+            to = item.get("to", "")
+            if to in seen_recipients:
+                continue
+            seen_recipients.add(to)
+            now_ts = now_fn()
+            if now_ts >= item.get("expires_at", 0):
+                _move_queue_item_to_failed(root, item, "timeout", now_ts)
+                failed += 1
+                continue
+            label = member_label(honjin, to)
+            if not label:
+                _move_queue_item_to_failed(root, item, "pane_gone", now_ts)
+                failed += 1
+                continue
+            try:
+                pane = labeled(label, root, pane_list)
+            except Fail as e:
+                _save_deferred_item(root, item, str(e), now_ts)
+                deferred += 1
+                continue
+            if pane is None:
+                _move_queue_item_to_failed(root, item, "pane_gone", now_ts)
+                failed += 1
+                continue
+            if pane.get("agent_status") == "blocked":
+                _save_deferred_item(root, item, "blocked", now_ts)
+                deferred += 1
+                continue
+            pane_id = pane["pane_id"]
+            if pane.get("focused"):
+                digest = read_pane_visible_hash(pane_id)
+                if digest is None:
+                    screen_state.pop(pane_id, None)
+                    _save_deferred_item(root, item, "focused", now_ts)
+                    deferred += 1
+                    continue
+                prev = screen_state.get(pane_id)
+                if prev is None:
+                    screen_state[pane_id] = (digest, now_ts)
+                    if quiet_seconds > 0:
+                        _save_deferred_item(root, item, "focused", now_ts)
+                        deferred += 1
+                        continue
+                else:
+                    prev_digest, stable_since = prev
+                    if digest != prev_digest:
+                        screen_state[pane_id] = (digest, now_ts)
+                        _save_deferred_item(root, item, "typing", now_ts)
+                        deferred += 1
+                        continue
+                    if now_ts - stable_since < quiet_seconds:
+                        _save_deferred_item(root, item, "focused", now_ts)
+                        deferred += 1
+                        continue
+            else:
+                screen_state.pop(pane_id, None)
+
+            sender = item.get("sender")
+            text = f"from: {sender}\n{item.get('body', '')}" if sender else item.get("body", "")
+            p = run(["herdr", "agent", "prompt", pane_id, text], check=False)
+            if p.returncode == 0:
+                queue_item_path(root, item["id"]).unlink(missing_ok=True)
+                screen_state.pop(pane_id, None)
+                delivered += 1
+            else:
+                item["attempts"] = item.get("attempts", 0) + 1
+                reason = "agent_blocked" if _is_agent_blocked(p) else ((p.stderr or p.stdout).strip() or f"exit {p.returncode}")
+                _save_deferred_item(root, item, reason, now_ts)
+                deferred += 1
+        return {
+            "delivered": delivered,
+            "deferred": deferred,
+            "failed": failed,
+            "pending": len(_iter_queue_files(queue_dir(root))),
+        }
+
+
+def drain_queue_daemon(
+    root, *, interval=QUEUE_POLL_INTERVAL, quiet_seconds=QUEUE_QUIET_SECONDS, now_fn=None, sleep_fn=None
+):
+    """Run the single-instance drainer loop until the pending queue is empty."""
+    sleep_fn = sleep_fn or time.sleep
+    try:
+        with _file_lock(queue_worker_lock_path(root), blocking=False):
+            screen_state = {}
+            while True:
+                result = drain_queue_once(
+                    root, screen_state=screen_state, quiet_seconds=quiet_seconds, now_fn=now_fn
+                )
+                if result["pending"] == 0:
+                    break
+                sleep_fn(interval)
+            return True
+    except Fail:
+        return False
+
+
+def send_message(root, to, body, sender=None, *, no_queue=False, timeout=None):
+    """Deliver a message to a member's pane with `herdr agent prompt`, queueing when blocked or focused."""
     honjin = honjin_name(root)
     label = member_label(honjin, to)
     if not label:
@@ -1999,11 +2286,42 @@ def send_message(root, to, body, sender=None):
     pane = labeled(label, root)
     if not pane:
         raise Fail(f"there is no {to} pane ({label}) in this project")
+    if timeout is not None and timeout <= 0:
+        raise Fail("--timeout must be positive")
     text = f"from: {sender}\n{body}" if sender else body
-    p = run(["herdr", "agent", "prompt", pane["pane_id"], text], check=False)
-    if p.returncode != 0:
-        detail = (p.stderr or p.stdout).strip()
-        raise Fail(f"could not send to {to} ({pane['pane_id']}): {detail or f'exit {p.returncode}'}")
+    if no_queue:
+        p = run(["herdr", "agent", "prompt", pane["pane_id"], text], check=False)
+        if p.returncode != 0:
+            detail = (p.stderr or p.stdout).strip()
+            raise Fail(f"could not send to {to} ({pane['pane_id']}): {detail or f'exit {p.returncode}'}")
+        return {"status": "sent", "to": to}
+
+    with queue_lock(root):
+        if has_pending_queue(root, to):
+            reason = "queued_ahead"
+        elif pane.get("agent_status") == "blocked":
+            reason = "blocked"
+        elif pane.get("focused"):
+            reason = "focused"
+        else:
+            reason = None
+
+        if reason is not None:
+            item = enqueue_message(root, to, body, sender, reason=reason, timeout=timeout)
+            queued_result = {"status": "queued", "to": to, "id": item["id"], "reason": reason}
+        else:
+            p = run(["herdr", "agent", "prompt", pane["pane_id"], text], check=False)
+            if p.returncode == 0:
+                return {"status": "sent", "to": to}
+            if _is_agent_blocked(p):
+                item = enqueue_message(root, to, body, sender, reason="agent_blocked", timeout=timeout)
+                queued_result = {"status": "queued", "to": to, "id": item["id"], "reason": "agent_blocked"}
+            else:
+                detail = (p.stderr or p.stdout).strip()
+                raise Fail(f"could not send to {to} ({pane['pane_id']}): {detail or f'exit {p.returncode}'}")
+
+    start_queue_drainer(root)
+    return queued_result
 
 
 def cmd_send(args):
@@ -2020,8 +2338,70 @@ def cmd_send(args):
     if not body.strip():
         raise Fail("the message body is empty")
     sender = sender_name(root)
-    send_message(root, args.to, body, sender)
-    print(f"sent to {args.to}")
+    result = send_message(root, args.to, body, sender, no_queue=args.no_queue, timeout=args.timeout)
+    if result["status"] == "sent":
+        print(f"sent to {args.to}")
+    else:
+        print(f"queued for {args.to} (id={result['id']}, reason={result['reason']})")
+
+
+def cmd_queue_list(args):
+    root = project_root()
+    with queue_lock(root):
+        pending = _load_queue_items(queue_dir(root))
+        failed = _load_queue_items(queue_failed_dir(root))
+    if args.json:
+        print(json.dumps({"pending": pending, "failed": failed}, ensure_ascii=False, indent=2))
+        return
+    if not pending and not failed:
+        print("queue is empty")
+        return
+    for kind, items in (("pending", pending), ("failed", failed)):
+        for item in items:
+            print(
+                f"{kind} {item['id']} to={item.get('to', '-')} "
+                f"from={item.get('sender') or '-'} reason={item.get('last_reason') or '-'}"
+            )
+
+
+def cmd_queue_flush(args):
+    require_herdr()
+    root = project_root()
+    r = drain_queue_once(root)
+    print(
+        f"flushed: delivered={r['delivered']} deferred={r['deferred']} "
+        f"failed={r['failed']} pending={r['pending']}"
+    )
+
+
+def cmd_queue_cancel(args):
+    root = project_root()
+    msg_id = validate_queue_id(args.id)
+    with queue_lock(root):
+        path = queue_item_path(root, msg_id, failed=args.failed)
+        if not path.is_file():
+            scope = "failed queue" if args.failed else "queue"
+            raise Fail(f"message {msg_id} was not found in {scope}")
+        path.unlink()
+    prefix = "canceled failed" if args.failed else "canceled"
+    print(f"{prefix} {msg_id}")
+
+
+def cmd_queue_drain(args):
+    require_herdr()
+    if args.interval <= 0:
+        raise Fail("--interval must be positive")
+    if args.quiet_seconds < 0:
+        raise Fail("--quiet-seconds must be non-negative")
+    root = project_root()
+    if args.daemon:
+        drain_queue_daemon(root, interval=args.interval, quiet_seconds=args.quiet_seconds)
+        return
+    r = drain_queue_once(root, quiet_seconds=args.quiet_seconds)
+    print(
+        f"drained: delivered={r['delivered']} deferred={r['deferred']} "
+        f"failed={r['failed']} pending={r['pending']}"
+    )
 
 
 def notify(root, squad, text):
@@ -2031,7 +2411,7 @@ def notify(root, squad, text):
     honjin = honjin_name(root)
     body = f"[auto-monitor] honjin [{squad}] {text}\nOnly the user answers permission prompts and questions. Do not approve on their behalf."
     recipients = ["pm"]
-    if not text.startswith(f"{squad}-lead"):
+    if re.fullmatch(r"[a-z]{3}", squad) and squad != "pmo" and not text.startswith(f"{squad}-lead"):
         recipients.append(f"{squad}-lead")
     sender = "pmo" if labeled(role_label(honjin, "pmo"), root) else "pm"
     for to in recipients:
@@ -2115,9 +2495,16 @@ def cmd_dashboard(args):
 
 def watch_dashboard(args, root, ui_line, keys, url):
     idle_since, sent = {}, set()
+    queue_screen_state = {}
     while True:
         try:
-            rows, alerts = snapshot(root)
+            pane_list = panes()
+            if has_pending_queue(root):
+                with contextlib.suppress(Fail, OSError):
+                    res = drain_queue_once(root, pane_list=pane_list, screen_state=queue_screen_state)
+                    if res["pending"] > 0:
+                        start_queue_drainer(root)
+            rows, alerts = snapshot(root, pane_list=pane_list)
             t = time.monotonic()
             stalled = set()
             for state, members in rows:
@@ -2272,6 +2659,27 @@ def main():
     p.add_argument("to", help="pm, pmo, <squad>-lead or <squad>-wk-<role>")
     p.add_argument("--body", help="message body; use - to read standard input (recommended)")
     p.add_argument("--body-file", help="read the message body from a file")
+    p.add_argument("--no-queue", action="store_true", help="bypass the queue and send directly")
+    p.add_argument("--timeout", type=float, help="queue TTL in seconds (default: 1800)")
+    help_text = "inspect or drain the message delivery queue"
+    p = sub.add_parser("queue", help=help_text, description=help_text)
+    queue_sub = p.add_subparsers(dest="action", required=True)
+    p = queue_sub.add_parser("list", help="list pending and failed queued messages")
+    p.set_defaults(func=cmd_queue_list)
+    p.add_argument("--json", action="store_true")
+    p = queue_sub.add_parser("flush", help="attempt immediate delivery of pending queued messages")
+    p.set_defaults(func=cmd_queue_flush)
+    p = queue_sub.add_parser("cancel", help="remove a message from the queue")
+    p.set_defaults(func=cmd_queue_cancel)
+    p.add_argument("id")
+    p.add_argument("--failed", action="store_true", help="cancel a message in failed/")
+    p = queue_sub.add_parser("drain", help="drain pending queued messages")
+    p.set_defaults(func=cmd_queue_drain)
+    drain_mode = p.add_mutually_exclusive_group()
+    drain_mode.add_argument("--daemon", action="store_true", help="run until the queue is empty")
+    drain_mode.add_argument("--once", action="store_true", help="run a single drain pass (default)")
+    p.add_argument("--interval", type=float, default=QUEUE_POLL_INTERVAL, help="poll interval in seconds")
+    p.add_argument("--quiet-seconds", type=float, default=QUEUE_QUIET_SECONDS, help="required quiet screen time for focused panes")
     p = add("dashboard", cmd_dashboard, "show progress and items that need attention")
     p.add_argument("--watch", action="store_true")
     p.add_argument("--interval", type=float, default=10)
