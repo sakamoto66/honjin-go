@@ -38,6 +38,10 @@ hj release <squad> <role>
 - Release workers whose role is finished (lead decides).
 - Confirm start by worker `[report]`. If silent, inspect with `herdr agent read <pane>` / `herdr pane list`.
 
+### Optional manual handoff
+
+Workers may send an optional handoff note before a planned worker or CLI transition, at a verified milestone in a long task, or with a completion report; short, standalone tasks do not need one. Use [`handoff.md`](handoff.md) as a reusable template. Its example is in English, but the actual note should use the language the user is using for the mission; headings may be translated if needed. Notes are standalone Markdown files in the main checkout's `.honjin/YYYY-MM-DD/`; use the `report=` path from `hj.py report-path`, not `attachments=`. The worker reports the path to the lead. Only when the next task needs it, put that path in the task file and tell the next assignee the note is in `.honjin/` in the main checkout. `hj resume` manually resumes from the saved startup prompt; it does not automatically load an additional handoff file. After an unexpected stop, rebuild state from saved records and artifacts and mark unsupported details unverified.
+
 ## Integration
 
 - Merge worker branches into your working directory (`hj/<squad>/main`). Workers commit before reporting.
