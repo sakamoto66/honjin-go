@@ -2,7 +2,7 @@
   <img src="assets/kakuyoku-icon.png" alt="kakuyoku icon" width="220">
 </p>
 
-<h1 align="center">kakuyoku</h1>
+<h1 align="center">Kakuyoku<br>鶴翼の陣</h1>
 
 <p align="center">
   複数の開発タスクを AI コーディングエージェントのチームに並列で任せ、人間は仕様判断に集中するための開発ワークフロー。<br>
@@ -102,7 +102,7 @@ Linux（WSL2）上の herdr 0.9.5 で使ってきました。macOS では確認�
 [skills CLI](https://github.com/vercel-labs/skills) でグローバルにインストールします:
 
 ```bash
-npx skills add sakamoto66/kakuyoku-skill -g
+npx skills add sakamoto66/kakuyoku -g
 ```
 
 ### 削除
