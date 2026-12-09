@@ -38,6 +38,10 @@ hj release <squad> <role>
 - Release workers whose role is finished (lead decides).
 - Confirm start by worker `[report]`. If silent, inspect with `herdr agent read <pane>` / `herdr pane list`.
 
+### Optional manual handoff
+
+Workers may send an optional handoff note before a planned worker or CLI transition, at a verified milestone in a long task, or with a completion report; short, standalone tasks do not need one. Use [`handoff.md`](handoff.md) as a reusable template. The lead decides whether the next task needs the note. Only when needed, put its path in the next task file and tell the next assignee the path was passed along. `hj resume` manually resumes from the saved startup prompt; it does not automatically load an additional handoff file. After an unexpected stop, rebuild state from saved records and artifacts and mark unsupported details unverified.
+
 ## Integration
 
 - Merge worker branches into your working directory (`hj/<squad>/main`). Workers commit before reporting.

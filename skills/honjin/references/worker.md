@@ -16,3 +16,7 @@ Send every report/question to lead with `hj send <squad>-lead --body -` (or `--b
    - Checks run and results
    - What was not done / not verified
 8. Do not end your turn without reporting.
+
+## Optional manual handoff
+
+Before a planned worker or CLI transition, at a verified milestone in a long task, or with a completion report, you may prepare a handoff note using [`handoff.md`](handoff.md). It is not required every turn or for short, standalone work. Send the note to the lead; do not assume the next assignee will receive it. The lead decides whether to include its path in a next task file.
