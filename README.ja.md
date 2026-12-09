@@ -51,7 +51,7 @@
 たとえば、`pm` に **「GitHub Issue 3件を並列で直して、それぞれ PR を作って」** と伝えた場合、次の流れで進みます。
 
 1. **チーム編成**: `pm` が 3 つの squad を作成し、それぞれ専用の herdr workspace と git worktree を用意します。
-2. **必要時のみ仕様確認**: ユーザーに見える振る舞いの判断が必要な場合だけ `pm` から通知が届き、該当 squad の `lead` pane で回答します。
+2. **必要時のみ仕様確認**: ユーザーに見える振る舞いの判断が必要な場合だけ、`pm` から待機中の herdr ワークスペース／pane を伝える簡潔なテキスト通知が届きます（`pm` 側で質問の再提示や質問 UI の起動は行いません）。回答は該当 squad の `lead` pane で直接行います。
 3. **並列実装・独立レビュー・テスト検証**: 各 squad 内で `lead` が実装 worker と独立 `review` worker を動かして検証・統合します。作業中に見つかった別件課題は `pmo` が `HJ-N` として記録します。
 4. **PR とレポートの提出**: 各 squad から 3 本の PR と検証根拠付きの完了レポート（Report UI で閲覧可能）が揃います。
 5. **人間が確認してマージ・継続対応**: 人間が内容を確認して PR をマージします。PR を持つ squad は PR 作成時点で自動解散せず、マージ／クローズまたはユーザーからの明示的な終了指示まで維持されるため、レビュー指摘や追加修正もそのまま同じ squad に続けて依頼できます。
@@ -75,7 +75,7 @@ flowchart LR
 
 - 🤖 **複数 CLI 対応**: Claude Code（`claude`）、Antigravity CLI（`agy`）、OpenCode（`opencode`）を同じ仕組みで利用でき、`--type` で役割ごとの混在も可能です。
 - 🌿 **Squad ごとの git worktree 分離**: ミッションごとに専用ワークツリー（`~/.honjin-wt/`）で作業するため、複数 squad が並列でも衝突しません。
-- ⚡ **常駐デーモン不要のメッセージ配送**: `herdr agent prompt` で直接プロンプトとして配送するため、受信箱・常駐サービス・CLI 別通知設定は不要です。
+- ⚡ **軽量・タイミング制御付きのメッセージ配送**: 送信可能なら `herdr agent prompt` でプロセス起動なしに即時配送し、受信側が `blocked` またはフォーカス中（`focused`）で入力中の場合のみ `.honjin/pmo/queue/` に積んでオンデマンド単一ワーカーで配送します（空になれば自動終了するため、常駐サービスや CLI 別通知設定は不要です）。
 - 📊 **読み取り専用 Report UI**: ブラウザでレポートや登録済み成果物を閲覧できます（`127.0.0.1` 限定）。
 - 🔄 **再起動後の確認と明示的な復旧**: `reconcile`（`doctor`）による生存確認と、`resume --dry-run` / `--yes` による保存プロンプトからの手動再開に対応しています（自動再起動はしません）。
 - 🛡️ **人間中心の安全設計**: pull request のマージ、仕様変更、有料 API 呼び出し、外部への送信、権限確認への回答は人間が判断・承認します。
@@ -132,7 +132,10 @@ npx skills remove honjin -g
 
 - **CLI の指定**: エージェントは、起動元と同じ CLI で起動します。`init`、`pmo`、`squad-create`、`worker` の `--type claude-code|antigravity|opencode` で別の CLI を選べます（`herdr agent` が一覧に出す他の kind も指定できますが、このスキルでは未確認です）。herdr が起動できない CLI の場合、`hj.py` は何も起動せず、その旨を伝えます。
 - **言語**: 返信、報告、仕様書はあなたの言語で書かれます。
-- **エージェント間通信**: エージェント同士は `hj.py send <role> --body -`（または `--body-file`）でやり取りします。role を herdr の pane ラベルに解決し、本文を `herdr agent prompt` で届けます。メッセージがそのままプロンプトになるため、受信箱、バックグラウンドサービス、CLI ごとの通知設定はありません。
+- **エージェント間通信**: エージェント同士は `hj.py send <role> --body -`（または `--body-file`）でやり取りします。role を herdr の pane ラベルに解決し、`from: <role>` を付けて届けます（メッセージがそのままプロンプトになるため、受信箱や CLI ごとの通知設定はありません）。
+  - **ファストパスとキュー配送**: 宛先に先行キューがなく、`blocked` でも `focused` でもない場合は（`working` 中を含め）`herdr agent prompt` で即時送信します。宛先が `blocked`、フォーカス中（`focused`: 画面出力が約 4 秒間変化しなくなるまで待機して入力割り込みを防止）、または先行キューがある場合は `.honjin/pmo/queue/` に積み、オンデマンドの単一ドレイナー（`hj.py queue drain`、空になれば終了。`hj.py dashboard --watch` からも配送トリガ）が宛先単位の FIFO で配送します。
+  - **タイムアウトとキュー管理**: 既定 30 分（`--timeout SECONDS`）を超過したメッセージやペイン消失時のメッセージは `.honjin/pmo/queue/failed/` へ退避し、`hj.py dashboard`（`Needs attention`）と `hj.py queue list` に警告表示します。キューをバイパスして即時送信する `hj.py send --no-queue`、一覧表示の `hj.py queue list`、即時配送試行の `hj.py queue flush`、キャンセルの `hj.py queue cancel <id>` が使えます。
+- **仕様質問の待機通知**: `lead` が自身の pane でユーザーに仕様質問を出す際は、質問本文や選択肢を含めず待機中の herdr ワークスペース／pane のみを伝える短い `[report]` を `pm` へ送ります。`pm` は質問の再提示や質問 UI の起動を行わず、プレーンテキストで待機場所のみを通知します。
 - **記録と worktree**: 記録はメインのチェックアウトの `.honjin/` に保存され、git リポジトリではこのフォルダが `.git/info/exclude` に追加されます。worktree は `~/.honjin-wt/` の下に作られます（`HJ_WT_HOME` で変更できます）。squad を閉じても worktree とブランチは残ります。
 - **再起動後の確認と再開**: 再起動後は、`hj.py reconcile`（エイリアス: `doctor`）でアクティブな squad／メンバーの生存確認を行い、停止中のメンバー候補を表示します（自動再起動はしません）。`hj.py resume <squad> --dry-run` で計画を確認したうえで、`hj.py resume <squad> --yes` を実行すると、`.honjin/pmo/prompts/` に保存されたプロンプトから明示的に再開できます。
 - **Antigravity squad member の起動承認と再開**: 対象は `hj.py squad-create` による Antigravity lead の起動、`hj.py worker` による Antigravity squad worker の起動、およびそれら squad member の再開です。`pmo` の起動は今回の対象外です。これらの Antigravity squad member の起動または最初の boot prompt 送信が失敗し、初期化が完了しない場合（workspace trust や権限の承認待ちの可能性がある場合を含む）、honjin は確認できるよう pane、workspace、保留中のタスクを保持します。これは起動完了を意味せず、起動失敗を自動解決するものでもありません。まず `hj.py resume <squad> --dry-run` で保留中のメンバーを確認してください。案内に表示されたメンバー、pane、workdir をもとに対象を見つけ、pane を自分で確認します。trust や権限の確認が表示されている場合は、対象パスと要求内容を確認し、理解して承認できる場合に限って自分で承認してください。不明な要求は承認しないでください。確認画面に対応した後で `hj.py resume <squad> --yes` を実行すると、明示的に起動を続行して boot prompt を送ります。dry-run は計画を表示するだけです。boot prompt の送信が非0で終了した場合、実際に届いたかは不明なことがあります。対処前にpaneを自分で確認してください。通常の `--yes` resume はpromptを自動再送しません。paneを確認した後、明示的に再試行すると決めた場合に限り `hj.py resume <squad> --member <member> --retry-prompt --yes` を実行してください。`--retry-prompt` を使う場合は、保留中のメンバーが一人だけでも `--member <member>` が必須です。promptが実際には届いていた可能性があるため、この明示的な再試行で重複送信されることがあります。続行に失敗した場合も、確認・再試行できるよう pane と保留中のタスクは保持されます。Antigravity の設定変更、確認の自動承認、trust／権限チェックの回避は行いません。
@@ -181,7 +184,7 @@ python3 "<skill-folder>/scripts/hj.py" ui [--port N]
 
 ### スクリプトが端末に加える変更
 
-- `hj.py` は、herdr の pane と workspace を作成、改名、終了し、`herdr agent start` でエージェントを起動し、`herdr agent prompt` でメッセージを送ります。バックグラウンドサービスをインストールしたり、プロジェクトに agent の hook を書き込んだりはしません。
+- `hj.py` は、herdr の pane と workspace を作成、改名、終了し、`herdr agent start` でエージェントを起動し、`herdr agent prompt` でメッセージを送ります。常駐のバックグラウンドサービスをインストールしたり（キュー配送は空になると終了する一時的なオンデマンドドレイナーのみを使用）、プロジェクトに agent の hook を書き込んだりはしません。
 - `hj.py` はエージェント CLI の設定ファイル（Antigravity CLI の設定等）を変更しません。worktree の信頼設定は CLI の通常プロンプトやユーザー自身の設定に委ねます。
 - `hj.py` は、git の worktree とブランチを作り、`.git/info/exclude` を編集します。
 - `hj.py issue github` は、`--yes` がなければプレビューだけです。`--yes` を付けると GitHub issue を作成し、ローカル issue を自動でクローズします。
