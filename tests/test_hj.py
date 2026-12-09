@@ -449,6 +449,22 @@ class WorkspaceTrustAutoApprove(unittest.TestCase):
         self.assertIsNotNone(error)
         self.assertNotIn("send-keys", self.subs(calls))
 
+    def test_dash_and_star_markers_not_selection(self):
+        for mark in ("-", "*"):
+            screen = REAL_TRUST_SCREEN.replace("> Yes", mark + " Yes")
+            error, calls, _p, _e = self.spawn(screen=screen)
+            self.assertIsNotNone(error)
+            self.assertNotIn("send-keys", self.subs(calls))
+
+    def test_no_exit_selected_not_approved(self):
+        screen = REAL_TRUST_SCREEN.replace("> Yes", "  Yes").replace("  No, exit", "> No, exit")
+        error, calls, _p, _e = self.spawn(screen=screen)
+        self.assertIsNotNone(error)
+        self.assertNotIn("send-keys", self.subs(calls))
+        both = REAL_TRUST_SCREEN.replace("  No, exit", "> No, exit")
+        error, calls, _p, _e = self.spawn(screen=both)
+        self.assertNotIn("send-keys", self.subs(calls))
+
     def test_outside_wt_home_not_approved(self):
         outside = self.base / "other"
         outside.mkdir()

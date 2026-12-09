@@ -545,7 +545,8 @@ def update_startup_state(root, squad, name, pane_id, phase=None, prompt_attempte
 TRUST_QUESTION = "Do you trust the contents of this project?"
 TRUST_YES = "Yes, I trust this folder"
 TRUST_BODY = "Antigravity CLI requires permission to read, edit, and execute files here."
-TRUST_SELECTED = re.compile(r"^\s*[❯>›»●→▶*-]\s*(?:\d+[.)]\s*)?" + re.escape(TRUST_YES))
+TRUST_SELECTED = re.compile(r"^\s*[❯>›»●→▶]\s*(?:\d+[.)]\s*)?" + re.escape(TRUST_YES))
+TRUST_NO_SELECTED = re.compile(r"^\s*[❯>›»●→▶]\s*(?:\d+[.)]\s*)?No\b")
 OTHER_PROMPT = re.compile(
     r"\(y/n\)|\[y/N\]|allow (?:this|once|always)|do you want to|permission|approve|run this command",
     re.I,
@@ -570,7 +571,10 @@ def trust_screen_is_default_yes(text):
     known = "\n".join(l for l in text.splitlines() if l.strip() != TRUST_BODY)
     if OTHER_PROMPT.search(known.replace(TRUST_QUESTION, "")):
         return False
-    return any(TRUST_SELECTED.match(line) for line in text.splitlines())
+    lines = text.splitlines()
+    if any(TRUST_NO_SELECTED.match(line) for line in lines):
+        return False
+    return any(TRUST_SELECTED.match(line) for line in lines)
 
 
 def approve_workspace_trust(agent_name, workdir):
