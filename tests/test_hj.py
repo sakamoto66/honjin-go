@@ -373,6 +373,178 @@ class AntigravitySettings(unittest.TestCase):
             self.assertEqual(json.loads(settings_path.read_text()), {"trustedWorkspaces": [str(root)]})
 
 
+TRUST_SCREEN = (
+    "Do you trust the contents of this project?\n"
+    "  \u276f 1. Yes, I trust this folder\n"
+    "    2. No, exit\n"
+)
+
+REAL_TRUST_SCREEN = (
+    "Accessing workspace:\n\n/work/trs/impl\n\n"
+    "Do you trust the contents of this project?\n\n"
+    "Antigravity CLI requires permission to read, edit, and execute files here.\n\n"
+    "> Yes, I trust this folder\n  No, exit\n\n"
+    "  \u2191/\u2193 Navigate \u00b7 enter Confirm\n"
+)
+
+
+class WorkspaceTrustAutoApprove(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.base = Path(self._tmp.name).resolve()
+        self.wt = self.base / "wt"
+        self.workdir = self.wt / "sec" / "impl"
+        self.workdir.mkdir(parents=True)
+        self.root = self.base / "project"
+        self.root.mkdir()
+
+    def spawn(self, workdir=None, screen=TRUST_SCREEN, fail=None, start_code=1):
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            sub = cmd[2]
+            calls.append(tuple(cmd[2:4]))
+            if sub == "start":
+                return subprocess.CompletedProcess(cmd, start_code, "", "")
+            if sub == "read":
+                return subprocess.CompletedProcess(cmd, 0, screen, "")
+            code = 1 if sub == fail else 0
+            return subprocess.CompletedProcess(cmd, code, "", "")
+
+        phases = []
+        err = io.StringIO()
+        with mock.patch.object(hj, "WT_HOME", self.wt), \
+                mock.patch.object(hj, "herdr", return_value={"pane": {"pane_id": "p9"}}), \
+                mock.patch.object(hj, "run", side_effect=fake_run), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            try:
+                hj.spawn(
+                    self.root, "abc-lead", "antigravity", workdir or self.workdir, "p0", "v", None,
+                    "boot", pending_callback=lambda *a: phases.append(a),
+                )
+                error = None
+            except hj.StartupPending as e:
+                error = e
+        return error, calls, phases, err.getvalue()
+
+    def subs(self, calls):
+        return [c[0] for c in calls]
+
+    def test_approves_and_continues_to_prompt(self):
+        error, calls, phases, err = self.spawn()
+        self.assertIsNone(error)
+        self.assertEqual(self.subs(calls), ["start", "read", "send-keys", "wait", "prompt"])
+        self.assertEqual(phases[-1][0], None)
+        self.assertIn("auto-approved", err)
+
+    def test_real_screen_fixture_is_approved(self):
+        error, calls, _p, _e = self.spawn(screen=REAL_TRUST_SCREEN)
+        self.assertIsNone(error)
+        self.assertEqual(self.subs(calls), ["start", "read", "send-keys", "wait", "prompt"])
+
+    def test_real_screen_with_extra_permission_text_rejected(self):
+        screen = REAL_TRUST_SCREEN + "Grant permission to run commands?\n"
+        error, calls, _p, _e = self.spawn(screen=screen)
+        self.assertIsNotNone(error)
+        self.assertNotIn("send-keys", self.subs(calls))
+
+    def test_dash_and_star_markers_not_selection(self):
+        for mark in ("-", "*"):
+            screen = REAL_TRUST_SCREEN.replace("> Yes", mark + " Yes")
+            error, calls, _p, _e = self.spawn(screen=screen)
+            self.assertIsNotNone(error)
+            self.assertNotIn("send-keys", self.subs(calls))
+
+    def test_no_exit_selected_not_approved(self):
+        screen = REAL_TRUST_SCREEN.replace("> Yes", "  Yes").replace("  No, exit", "> No, exit")
+        error, calls, _p, _e = self.spawn(screen=screen)
+        self.assertIsNotNone(error)
+        self.assertNotIn("send-keys", self.subs(calls))
+        both = REAL_TRUST_SCREEN.replace("  No, exit", "> No, exit")
+        error, calls, _p, _e = self.spawn(screen=both)
+        self.assertNotIn("send-keys", self.subs(calls))
+
+    def test_outside_wt_home_not_approved(self):
+        outside = self.base / "other"
+        outside.mkdir()
+        error, calls, _p, _e = self.spawn(workdir=outside)
+        self.assertEqual(error.phase, "start")
+        self.assertEqual(self.subs(calls), ["start"])
+
+    def test_wt_home_itself_not_approved(self):
+        error, calls, _p, _e = self.spawn(workdir=self.wt)
+        self.assertIsNotNone(error)
+        self.assertNotIn("send-keys", self.subs(calls))
+
+    def test_dotdot_escape_not_approved(self):
+        error, calls, _p, _e = self.spawn(workdir=self.workdir / ".." / ".." / ".." / "project")
+        self.assertIsNotNone(error)
+        self.assertNotIn("send-keys", self.subs(calls))
+
+    def test_symlink_escape_not_approved(self):
+        link = self.wt / "sec" / "link"
+        link.symlink_to(self.root)
+        error, calls, _p, _e = self.spawn(workdir=link)
+        self.assertIsNotNone(error)
+        self.assertNotIn("send-keys", self.subs(calls))
+
+    def test_text_mismatch_not_approved(self):
+        screen = TRUST_SCREEN.replace("Yes, I trust this folder", "Yes, trust it")
+        error, calls, _p, _e = self.spawn(screen=screen)
+        self.assertIsNotNone(error)
+        self.assertNotIn("send-keys", self.subs(calls))
+
+    def test_default_not_yes_not_approved(self):
+        screen = TRUST_SCREEN.replace("\u276f 1.", "  1.").replace("    2.", "  \u276f 2.")
+        error, calls, _p, _e = self.spawn(screen=screen)
+        self.assertIsNotNone(error)
+        self.assertNotIn("send-keys", self.subs(calls))
+
+    def test_other_prompt_not_approved(self):
+        screen = TRUST_SCREEN + "Allow this command to run? (y/n)\n"
+        error, calls, _p, _e = self.spawn(screen=screen)
+        self.assertIsNotNone(error)
+        self.assertNotIn("send-keys", self.subs(calls))
+        error, calls, _p, _e = self.spawn(screen="Do you want to proceed?\n  \u276f 1. Yes\n")
+        self.assertNotIn("send-keys", self.subs(calls))
+
+    def test_wait_timeout_falls_back_to_pending(self):
+        error, calls, _p, _e = self.spawn(fail="wait")
+        self.assertEqual(error.phase, "start")
+        self.assertNotIn("prompt", self.subs(calls))
+
+    def test_send_keys_failure_falls_back_to_pending(self):
+        error, calls, _p, _e = self.spawn(fail="send-keys")
+        self.assertEqual(error.phase, "start")
+        self.assertNotIn("wait", self.subs(calls))
+
+    def test_wait_uses_60s_timeout(self):
+        seen = []
+        orig = hj.run
+
+        def fake_run(cmd, **kw):
+            seen.append(list(cmd))
+            return subprocess.CompletedProcess(cmd, 0, TRUST_SCREEN, "")
+
+        with mock.patch.object(hj, "WT_HOME", self.wt), mock.patch.object(hj, "run", side_effect=fake_run), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertTrue(hj.approve_workspace_trust("a", self.workdir))
+        wait = [c for c in seen if c[2] == "wait"][0]
+        self.assertEqual(wait[-4:], ["--until", "idle", "--timeout", "60000"])
+
+    def test_settings_json_untouched(self):
+        app = self.base / "app"
+        app.mkdir()
+        settings = app / "settings.json"
+        settings.write_text("{}\n")
+        with mock.patch.dict(os.environ, {"ANTIGRAVITY_APP_DATA_DIR": str(app)}):
+            error, _c, _p, _e = self.spawn()
+        self.assertIsNone(error)
+        self.assertEqual(settings.read_text(), "{}\n")
+        self.assertEqual(os.listdir(app), ["settings.json"])
+
+
 class SpawnFailureHandling(unittest.TestCase):
     def run_spawn(
         self, agent_type, start_code=0, prompt_code=0, *, callback=True, exception_phase=None
@@ -450,6 +622,72 @@ class SpawnFailureHandling(unittest.TestCase):
         error, calls, _phases = self.run_spawn("opencode", callback=False, exception_phase="start")
         self.assertIsInstance(error, OSError)
         self.assertIn(("pane", "close", "p9"), calls)
+
+
+class TrustApprovalAntigravityOnly(unittest.TestCase):
+    """Workspace Trust auto-approval must never run for non-Antigravity agents."""
+
+    def run_spawn(self, agent_type, *, start_code=0, callback=True, **kwargs):
+        root = Path("/project")
+        herdr_calls = []
+        run_calls = []
+
+        def fake_herdr(*args):
+            herdr_calls.append(args)
+            if args[:2] == ("pane", "split"):
+                return {"pane": {"pane_id": "p9"}}
+            return {}
+
+        def fake_run(cmd, **kw):
+            run_calls.append(list(cmd))
+            code = start_code if cmd[2] == "start" else 0
+            return subprocess.CompletedProcess(cmd, code, "", "")
+
+        cb = (lambda *a: None) if callback else None
+        with mock.patch.object(hj, "herdr", side_effect=fake_herdr), \
+                mock.patch.object(hj, "run", side_effect=fake_run), \
+                mock.patch.object(hj, "approve_workspace_trust") as approve, \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            try:
+                hj.spawn(
+                    root, "abc-lead", agent_type, root, "p0", "v", None, "boot",
+                    pending_callback=cb, **kwargs,
+                )
+            except Exception:
+                pass
+        return approve, run_calls
+
+    def assert_no_trust_control(self, approve, run_calls):
+        approve.assert_not_called()
+        subs = [c[2] for c in run_calls if len(c) > 2 and c[:2] == ["herdr", "agent"]]
+        self.assertNotIn("read", subs)
+        self.assertNotIn("send-keys", subs)
+
+    def test_start_failure_never_approves_for_non_antigravity(self):
+        for agent_type in ("claude-code", "opencode"):
+            for callback in (True, False):
+                with self.subTest(agent_type=agent_type, callback=callback):
+                    approve, run_calls = self.run_spawn(agent_type, start_code=1, callback=callback)
+                    self.assert_no_trust_control(approve, run_calls)
+
+    def test_resume_never_approves_for_non_antigravity(self):
+        for agent_type in ("claude-code", "opencode"):
+            for callback in (True, False):
+                with self.subTest(agent_type=agent_type, callback=callback):
+                    approve, run_calls = self.run_spawn(
+                        agent_type, callback=callback, existing_pane_id="p1",
+                        start_agent=False, send_prompt=True,
+                    )
+                    self.assert_no_trust_control(approve, run_calls)
+
+    def test_antigravity_still_approves_on_start_failure_and_resume(self):
+        approve, _ = self.run_spawn("antigravity", start_code=1)
+        approve.assert_called_once()
+        approve, _ = self.run_spawn(
+            "antigravity", existing_pane_id="p1", start_agent=False, send_prompt=True,
+        )
+        approve.assert_called_once()
 
 
 class AntigravityPendingStartup(Launch):

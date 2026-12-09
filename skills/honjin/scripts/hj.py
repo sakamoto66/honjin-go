@@ -542,6 +542,65 @@ def update_startup_state(root, squad, name, pane_id, phase=None, prompt_attempte
         save_squad(root, state)
 
 
+TRUST_QUESTION = "Do you trust the contents of this project?"
+TRUST_YES = "Yes, I trust this folder"
+TRUST_BODY = "Antigravity CLI requires permission to read, edit, and execute files here."
+TRUST_SELECTED = re.compile(r"^\s*[❯>›»●→▶]\s*(?:\d+[.)]\s*)?" + re.escape(TRUST_YES))
+TRUST_NO_SELECTED = re.compile(r"^\s*[❯>›»●→▶]\s*(?:\d+[.)]\s*)?No\b")
+OTHER_PROMPT = re.compile(
+    r"\(y/n\)|\[y/N\]|allow (?:this|once|always)|do you want to|permission|approve|run this command",
+    re.I,
+)
+TRUST_WAIT_MS = "60000"
+
+
+def workdir_in_wt_home(workdir):
+    """True only when workdir resolves (symlinks and `..` included) under WT_HOME."""
+    try:
+        resolved = Path(os.path.realpath(str(workdir)))
+        base = Path(os.path.realpath(str(WT_HOME)))
+    except (OSError, ValueError, TypeError):
+        return False
+    return resolved != base and base in resolved.parents
+
+
+def trust_screen_is_default_yes(text):
+    """Exact Workspace Trust dialog with 'Yes, I trust this folder' preselected, and no other prompt."""
+    if TRUST_QUESTION not in text or TRUST_YES not in text:
+        return False
+    known = "\n".join(l for l in text.splitlines() if l.strip() != TRUST_BODY)
+    if OTHER_PROMPT.search(known.replace(TRUST_QUESTION, "")):
+        return False
+    lines = text.splitlines()
+    if any(TRUST_NO_SELECTED.match(line) for line in lines):
+        return False
+    return any(TRUST_SELECTED.match(line) for line in lines)
+
+
+def approve_workspace_trust(agent_name, workdir):
+    """Approve the Workspace Trust dialog only for panes under WT_HOME. Never edits settings.
+
+    Returns True on success; False means fall back to the normal StartupPending flow.
+    """
+    if not workdir_in_wt_home(workdir):
+        return False
+    try:
+        p = run(["herdr", "agent", "read", agent_name, "--source", "visible"], check=False)
+        if p.returncode != 0 or not trust_screen_is_default_yes(p.stdout or ""):
+            return False
+        if run(["herdr", "agent", "send-keys", agent_name, "Enter"], check=False).returncode != 0:
+            return False
+        if run(
+            ["herdr", "agent", "wait", agent_name, "--until", "idle", "--timeout", TRUST_WAIT_MS],
+            check=False,
+        ).returncode != 0:
+            return False
+    except Exception:
+        return False
+    sys.stderr.write(f"honjin: auto-approved Workspace Trust for {agent_name} (workdir under WT_HOME)\n")
+    return True
+
+
 def spawn(
     root, name, agent_type, project, anchor, split, model, prompt,
     *, pending_callback=None, existing_pane_id=None, start_agent=True, send_prompt=True,
@@ -582,8 +641,13 @@ def spawn(
             sys.stdout.write(p.stdout)
             if p.returncode != 0:
                 if agent_type == "antigravity" and pending_callback:
-                    raise StartupPending(name, pane_id, "start")
-                raise Fail(f"could not start {name} (herdr agent start exit {p.returncode})")
+                    if not approve_workspace_trust(agent_name, project):
+                        raise StartupPending(name, pane_id, "start")
+                else:
+                    raise Fail(f"could not start {name} (herdr agent start exit {p.returncode})")
+        elif agent_type == "antigravity" and pending_callback and send_prompt:
+            # Resume from the prompt phase: the trust dialog may still be on screen.
+            approve_workspace_trust(agent_name, project)
         if send_prompt:
             if pending_callback:
                 # Save before sending: a nonzero exit cannot prove the prompt was not delivered.
