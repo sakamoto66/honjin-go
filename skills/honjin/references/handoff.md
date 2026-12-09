@@ -20,6 +20,8 @@ Preserve the user's original wording for agreements, permission conditions, and 
 
 ## English template
 
+This is the only reusable template provided. Write each actual handoff note in the language the user is using for that mission; translate the headings too if needed.
+
 ```markdown
 # Handoff: <task or milestone>
 
@@ -47,31 +49,4 @@ Preserve the user's original wording for agreements, permission conditions, and 
 - Completion criteria still to meet: <criteria, or “None”>
 ```
 
-## 日本語テンプレート
-
-```markdown
-# 引き継ぎ: <タスクまたは節目>
-
-## 依頼と完了条件
-- 元の依頼／task file: <参照先。ユーザー合意・権限条件・禁止事項は原文を残す>
-- 制約と範囲: <参照先または原文>
-- 完了条件: <参照先>
-
-## 確認済み事実と根拠
-- <事実> — 根拠: <ファイル、節、テスト、記録の場所>
-
-## 実施変更と検証
-- 変更内容: <ファイルまたは成果物と概要>
-- 実施した検証: <コマンド／確認項目と結果>
-
-## 仮説・未確認事項
-- <仮説または不明点> — 未確認の理由: <理由／必要な根拠>
-
-## 失敗・行き詰まり
-- <失敗したこと、止まっている箇所。根拠がなければ「なし」>
-
-## 未解決点と次の手順
-- 未解決: <項目、または「なし」>
-- 次の手順: <作業と担当、または「なし」>
-- 残る完了条件: <条件、または「なし」>
-```
+Use the English example as a structure, not as a required language: the actual note must follow the mission user's language, and its headings may be translated when useful.
