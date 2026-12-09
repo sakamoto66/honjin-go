@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -1153,6 +1154,403 @@ class Messaging(unittest.TestCase):
             hj, "herdr", return_value=pane
         ):
             self.assertEqual(hj.sender_name(self.root), "abc-wk-impl")
+
+
+class MessageQueue(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.honjin = hj.honjin_name(self.root)
+
+    def make_pane(self, role, pane_id="p1", status="idle", focused=False):
+        return {
+            "pane_id": pane_id,
+            "label": hj.member_label(self.honjin, role),
+            "cwd": str(self.root),
+            "agent_status": status,
+            "focused": focused,
+        }
+
+    def run_cli(self, *argv, stdin_text=None):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        code = 0
+        stdin_ctx = (
+            mock.patch.object(sys, "stdin", io.StringIO(stdin_text))
+            if stdin_text is not None
+            else contextlib.nullcontext()
+        )
+        with mock.patch.object(hj, "project_root", return_value=self.root), \
+                mock.patch.object(sys, "argv", ["hj.py", *argv]), \
+                stdin_ctx, \
+                contextlib.redirect_stdout(stdout), \
+                contextlib.redirect_stderr(stderr):
+            try:
+                hj.main()
+            except SystemExit as e:
+                code = e.code if isinstance(e.code, int) else 1
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_fast_path_delivery_and_cli_output(self):
+        pane = self.make_pane("abc-lead", "p1", status="idle", focused=False)
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append([str(c) for c in cmd])
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(hj, "labeled", return_value=pane), \
+                mock.patch.object(hj, "sender_name", return_value="pm"), \
+                mock.patch.object(hj, "run", side_effect=fake_run), \
+                mock.patch.object(hj, "start_queue_drainer") as mock_drainer:
+            code, out, err = self.run_cli("send", "abc-lead", "--body", "hello")
+
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.strip(), "sent to abc-lead")
+        self.assertEqual(calls, [["herdr", "agent", "prompt", "p1", "from: pm\nhello"]])
+        self.assertFalse(hj.has_pending_queue(self.root))
+        mock_drainer.assert_not_called()
+
+    def test_blocked_queues_and_delivers_when_idle(self):
+        blocked_pane = self.make_pane("abc-lead", "p1", status="blocked", focused=False)
+        idle_pane = self.make_pane("abc-lead", "p1", status="idle", focused=False)
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append([str(c) for c in cmd])
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(hj, "labeled", return_value=blocked_pane), \
+                mock.patch.object(hj, "sender_name", return_value="pm"), \
+                mock.patch.object(hj, "run", side_effect=fake_run), \
+                mock.patch.object(hj, "start_queue_drainer", return_value=True) as mock_drainer:
+            code, out, err = self.run_cli("send", "abc-lead", "--body", "queued msg")
+
+        self.assertEqual(code, 0, err)
+        self.assertRegex(out.strip(), r"^queued for abc-lead \(id=[^,]+, reason=blocked\)$")
+        self.assertEqual(calls, [])
+        mock_drainer.assert_called_once_with(self.root)
+        self.assertTrue(hj.has_pending_queue(self.root, "abc-lead"))
+
+        with mock.patch.object(hj, "panes", return_value=[blocked_pane]), \
+                mock.patch.object(hj, "pane_project_root", return_value=self.root), \
+                mock.patch.object(hj, "run", side_effect=fake_run):
+            res1 = hj.drain_queue_once(self.root)
+        self.assertEqual(res1, {"delivered": 0, "deferred": 1, "failed": 0, "pending": 1})
+        self.assertEqual(calls, [])
+
+        with mock.patch.object(hj, "panes", return_value=[idle_pane]), \
+                mock.patch.object(hj, "pane_project_root", return_value=self.root), \
+                mock.patch.object(hj, "run", side_effect=fake_run):
+            res2 = hj.drain_queue_once(self.root)
+        self.assertEqual(res2, {"delivered": 1, "deferred": 0, "failed": 0, "pending": 0})
+        self.assertEqual(calls, [["herdr", "agent", "prompt", "p1", "from: pm\nqueued msg"]])
+        self.assertFalse(hj.has_pending_queue(self.root))
+
+    def test_agent_blocked_fallback_and_no_queue_failure(self):
+        pane = self.make_pane("abc-lead", "p1", status="idle", focused=False)
+
+        def fail_agent_blocked(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 1, "", "error: agent_blocked waiting for user")
+
+        with mock.patch.object(hj, "labeled", return_value=pane), \
+                mock.patch.object(hj, "run", side_effect=fail_agent_blocked), \
+                mock.patch.object(hj, "start_queue_drainer", return_value=True) as mock_drainer:
+            res = hj.send_message(self.root, "abc-lead", "hello", "pm")
+
+        self.assertEqual(res["status"], "queued")
+        self.assertEqual(res["reason"], "agent_blocked")
+        mock_drainer.assert_called_once_with(self.root)
+
+        with mock.patch.object(hj, "labeled", return_value=pane), \
+                mock.patch.object(hj, "run", side_effect=fail_agent_blocked):
+            with self.assertRaisesRegex(hj.Fail, "could not send to abc-lead"):
+                hj.send_message(self.root, "abc-lead", "hello", "pm", no_queue=True)
+
+    def test_working_status_delivers_when_not_focused(self):
+        working_pane = self.make_pane("abc-wk-impl", "p2", status="working", focused=False)
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append([str(c) for c in cmd])
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(hj, "labeled", return_value=working_pane), \
+                mock.patch.object(hj, "run", side_effect=fake_run), \
+                mock.patch.object(hj, "start_queue_drainer") as mock_drainer:
+            res = hj.send_message(self.root, "abc-wk-impl", "direct while working", "abc-lead")
+
+        self.assertEqual(res, {"status": "sent", "to": "abc-wk-impl"})
+        self.assertEqual(calls, [["herdr", "agent", "prompt", "p2", "from: abc-lead\ndirect while working"]])
+        mock_drainer.assert_not_called()
+
+        # Also test drain_queue_once delivers to working unfocused pane
+        calls.clear()
+        hj.enqueue_message(self.root, "abc-wk-impl", "queued while working", "abc-lead")
+        with mock.patch.object(hj, "panes", return_value=[working_pane]), \
+                mock.patch.object(hj, "pane_project_root", return_value=self.root), \
+                mock.patch.object(hj, "run", side_effect=fake_run):
+            drained = hj.drain_queue_once(self.root)
+        self.assertEqual(drained, {"delivered": 1, "deferred": 0, "failed": 0, "pending": 0})
+        self.assertEqual(calls, [["herdr", "agent", "prompt", "p2", "from: abc-lead\nqueued while working"]])
+
+    def test_focused_quiet_window_typing_reset_and_delivery(self):
+        focused_pane = self.make_pane("abc-lead", "p1", status="working", focused=True)
+        now = [1000.0]
+        screen_outputs = ["screen A", "screen B", "screen B", "screen B"]
+        prompts = []
+
+        def fake_run(cmd, **kwargs):
+            if cmd[:3] == ["herdr", "pane", "read"]:
+                out = screen_outputs.pop(0) if screen_outputs else "screen B"
+                if out is None:
+                    return subprocess.CompletedProcess(cmd, 1, "", "read error")
+                return subprocess.CompletedProcess(cmd, 0, out, "")
+            if cmd[:3] == ["herdr", "agent", "prompt"]:
+                prompts.append(cmd[4])
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            raise AssertionError(f"unexpected cmd: {cmd}")
+
+        with mock.patch.object(hj, "labeled", return_value=focused_pane), \
+                mock.patch.object(hj, "start_queue_drainer"):
+            res = hj.send_message(self.root, "abc-lead", "wait for quiet", "pm")
+        self.assertEqual(res["reason"], "focused")
+
+        screen_state = {}
+        with mock.patch.object(hj, "panes", return_value=[focused_pane]), \
+                mock.patch.object(hj, "pane_project_root", return_value=self.root), \
+                mock.patch.object(hj, "run", side_effect=fake_run):
+            # t=1000: first sample ("screen A") -> record baseline and defer
+            r1 = hj.drain_queue_once(self.root, screen_state=screen_state, quiet_seconds=4.0, now_fn=lambda: now[0])
+            self.assertEqual(r1["deferred"], 1)
+            # t=1002: changed ("screen B") -> reset timer, reason="typing"
+            now[0] = 1002.0
+            r2 = hj.drain_queue_once(self.root, screen_state=screen_state, quiet_seconds=4.0, now_fn=lambda: now[0])
+            self.assertEqual(r2["deferred"], 1)
+            item = hj._load_queue_items(hj.queue_dir(self.root))[0]
+            self.assertEqual(item["last_reason"], "typing")
+            # t=1005: unchanged for 3s (< 4.0s) -> still deferred
+            now[0] = 1005.0
+            r3 = hj.drain_queue_once(self.root, screen_state=screen_state, quiet_seconds=4.0, now_fn=lambda: now[0])
+            self.assertEqual(r3["deferred"], 1)
+            self.assertEqual(prompts, [])
+            # t=1006.1: unchanged for 4.1s (>= 4.0s) -> delivered
+            now[0] = 1006.1
+            r4 = hj.drain_queue_once(self.root, screen_state=screen_state, quiet_seconds=4.0, now_fn=lambda: now[0])
+            self.assertEqual(r4, {"delivered": 1, "deferred": 0, "failed": 0, "pending": 0})
+            self.assertEqual(prompts, ["from: pm\nwait for quiet"])
+
+        # Also test read error resets timer
+        screen_state.clear()
+        hj.enqueue_message(self.root, "abc-lead", "after read error", "pm", now_fn=lambda: 2000.0)
+        outputs = ["ok", None, "ok", "ok"]
+        prompts.clear()
+
+        def fake_run_err(cmd, **kwargs):
+            if cmd[:3] == ["herdr", "pane", "read"]:
+                val = outputs.pop(0)
+                if val is None:
+                    return subprocess.CompletedProcess(cmd, 1, "", "err")
+                return subprocess.CompletedProcess(cmd, 0, val, "")
+            prompts.append(cmd[4])
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(hj, "panes", return_value=[focused_pane]), \
+                mock.patch.object(hj, "pane_project_root", return_value=self.root), \
+                mock.patch.object(hj, "run", side_effect=fake_run_err):
+            hj.drain_queue_once(self.root, screen_state=screen_state, quiet_seconds=4.0, now_fn=lambda: 2000.0)
+            hj.drain_queue_once(self.root, screen_state=screen_state, quiet_seconds=4.0, now_fn=lambda: 2002.0)
+            self.assertNotIn("p1", screen_state)
+            hj.drain_queue_once(self.root, screen_state=screen_state, quiet_seconds=4.0, now_fn=lambda: 2004.0)
+            hj.drain_queue_once(self.root, screen_state=screen_state, quiet_seconds=4.0, now_fn=lambda: 2008.1)
+            self.assertEqual(prompts, ["from: pm\nafter read error"])
+
+    def test_fifo_ordering_per_recipient(self):
+        lead_blocked = self.make_pane("abc-lead", "p1", status="blocked")
+        lead_idle = self.make_pane("abc-lead", "p1", status="idle")
+        worker_idle = self.make_pane("abc-wk-impl", "p2", status="idle")
+
+        # Enqueue first message for abc-lead, then send_message to abc-lead even when idle -> queued_ahead
+        m1 = hj.enqueue_message(self.root, "abc-lead", "first", "pm", now_fn=lambda: 100.0)
+        with mock.patch.object(hj, "labeled", return_value=lead_idle), \
+                mock.patch.object(hj, "start_queue_drainer"):
+            res = hj.send_message(self.root, "abc-lead", "second", "pm")
+        self.assertEqual(res["reason"], "queued_ahead")
+        m3 = hj.enqueue_message(self.root, "abc-wk-impl", "for worker", "abc-lead", now_fn=lambda: 102.0)
+
+        delivered = []
+
+        def fake_run(cmd, **kwargs):
+            delivered.append((cmd[3], cmd[4]))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        # Pass 1: abc-lead is blocked (both m1 and second deferred), abc-wk-impl delivers m3
+        with mock.patch.object(hj, "panes", return_value=[lead_blocked, worker_idle]), \
+                mock.patch.object(hj, "pane_project_root", return_value=self.root), \
+                mock.patch.object(hj, "run", side_effect=fake_run):
+            r1 = hj.drain_queue_once(self.root, now_fn=lambda: 105.0)
+        self.assertEqual(r1, {"delivered": 1, "deferred": 1, "failed": 0, "pending": 2})
+        self.assertEqual(delivered, [("p2", "from: abc-lead\nfor worker")])
+
+        # Pass 2: abc-lead is idle -> only oldest message (m1) delivered in this pass
+        delivered.clear()
+        with mock.patch.object(hj, "panes", return_value=[lead_idle, worker_idle]), \
+                mock.patch.object(hj, "pane_project_root", return_value=self.root), \
+                mock.patch.object(hj, "run", side_effect=fake_run):
+            r2 = hj.drain_queue_once(self.root, now_fn=lambda: 106.0)
+        self.assertEqual(r2, {"delivered": 1, "deferred": 0, "failed": 0, "pending": 1})
+        self.assertEqual(delivered, [("p1", "from: pm\nfirst")])
+
+        # Pass 3: second message delivered
+        delivered.clear()
+        with mock.patch.object(hj, "panes", return_value=[lead_idle, worker_idle]), \
+                mock.patch.object(hj, "pane_project_root", return_value=self.root), \
+                mock.patch.object(hj, "run", side_effect=fake_run):
+            r3 = hj.drain_queue_once(self.root, now_fn=lambda: 107.0)
+        self.assertEqual(r3, {"delivered": 1, "deferred": 0, "failed": 0, "pending": 0})
+        self.assertEqual(delivered, [("p1", "from: pm\nsecond")])
+        self.assertNotEqual(m1["id"], m3["id"])
+
+    def test_timeout_and_missing_pane_move_to_failed(self):
+        lead_pane = self.make_pane("abc-lead", "p1", status="blocked")
+        with mock.patch.object(hj, "labeled", return_value=lead_pane), \
+                mock.patch.object(hj, "start_queue_drainer"), \
+                mock.patch("time.time", return_value=1000.0):
+            res_default = hj.send_message(self.root, "abc-lead", "ttl 1800", "pm")
+            res_custom = hj.send_message(self.root, "abc-wk-impl", "missing pane", "pm", timeout=60.0)
+
+        # Missing pane moves immediately to failed/ on drain
+        with mock.patch.object(hj, "panes", return_value=[lead_pane]), \
+                mock.patch.object(hj, "pane_project_root", return_value=self.root):
+            r1 = hj.drain_queue_once(self.root, now_fn=lambda: 1010.0)
+        self.assertEqual(r1, {"delivered": 0, "deferred": 1, "failed": 1, "pending": 1})
+        failed_items = hj._load_queue_items(hj.queue_failed_dir(self.root))
+        self.assertEqual(len(failed_items), 1)
+        self.assertEqual(failed_items[0]["id"], res_custom["id"])
+        self.assertEqual(failed_items[0]["last_reason"], "pane_gone")
+
+        # After 1800s, default TTL expires and moves to failed/
+        with mock.patch.object(hj, "panes", return_value=[lead_pane]), \
+                mock.patch.object(hj, "pane_project_root", return_value=self.root):
+            r2 = hj.drain_queue_once(self.root, now_fn=lambda: 2800.0)
+        self.assertEqual(r2, {"delivered": 0, "deferred": 0, "failed": 1, "pending": 0})
+        failed_by_id = {i["id"]: i for i in hj._load_queue_items(hj.queue_failed_dir(self.root))}
+        self.assertEqual(failed_by_id[res_default["id"]]["last_reason"], "timeout")
+
+    def test_cli_queue_list_flush_and_cancel(self):
+        m1 = hj.enqueue_message(self.root, "abc-lead", "body1", "pm", reason="blocked")
+        m2 = hj.enqueue_message(self.root, "abc-wk-impl", "body2", "abc-lead", reason="focused")
+        failed_item = hj.enqueue_message(self.root, "abc-wk-test", "body3", "abc-lead", reason="blocked")
+        hj._move_queue_item_to_failed(self.root, failed_item, "timeout", time.time())
+
+        code, out, err = self.run_cli("queue", "list", "--json")
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual([i["id"] for i in payload["pending"]], [m1["id"], m2["id"]])
+        self.assertEqual([i["id"] for i in payload["failed"]], [failed_item["id"]])
+
+        code, out, err = self.run_cli("queue", "list")
+        self.assertEqual(code, 0, err)
+        self.assertIn(m1["id"], out)
+        self.assertIn(failed_item["id"], out)
+
+        # Cancel pending m1
+        code, out, err = self.run_cli("queue", "cancel", m1["id"])
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"canceled {m1['id']}", out)
+        self.assertFalse(hj.queue_item_path(self.root, m1["id"]).exists())
+
+        # Cancel failed item with --failed
+        code, out, err = self.run_cli("queue", "cancel", failed_item["id"], "--failed")
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"canceled failed {failed_item['id']}", out)
+        self.assertFalse(hj.queue_item_path(self.root, failed_item["id"], failed=True).exists())
+
+        # Flush remaining pending item m2
+        worker_pane = self.make_pane("abc-wk-impl", "p2", status="idle", focused=False)
+        with mock.patch.object(hj, "require_herdr"), \
+                mock.patch.object(hj, "panes", return_value=[worker_pane]), \
+                mock.patch.object(hj, "pane_project_root", return_value=self.root), \
+                mock.patch.object(hj, "run", return_value=subprocess.CompletedProcess([], 0, "", "")):
+            code, out, err = self.run_cli("queue", "flush")
+        self.assertEqual(code, 0, err)
+        self.assertIn("delivered=1 deferred=0 failed=0 pending=0", out)
+
+        code, out, err = self.run_cli("queue", "list")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.strip(), "queue is empty")
+
+    def test_single_worker_lock_prevents_duplicate_drainers(self):
+        hj.enqueue_message(self.root, "abc-lead", "hello", "pm", now_fn=lambda: 100.0)
+        with hj._file_lock(hj.queue_worker_lock_path(self.root), blocking=False):
+            with mock.patch("subprocess.Popen") as mock_popen:
+                self.assertFalse(hj.start_queue_drainer(self.root))
+                mock_popen.assert_not_called()
+
+            self.assertFalse(hj.drain_queue_daemon(self.root, interval=0.01))
+
+            with mock.patch.object(hj, "require_herdr"):
+                code, out, err = self.run_cli("queue", "drain", "--daemon")
+            self.assertEqual(code, 0)
+            self.assertEqual(out, "")
+            self.assertEqual(err, "")
+
+    def test_id_path_traversal_rejection(self):
+        bad_ids = ["", ".", "..", "../secret", "a/b", "a\\b", ".hidden", "id.json", "bad\x00id", "a b"]
+        for bad in bad_ids:
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(hj.Fail, "invalid queue id"):
+                    hj.validate_queue_id(bad)
+                with self.assertRaisesRegex(hj.Fail, "invalid queue id"):
+                    hj.queue_item_path(self.root, bad)
+                code, _out, err = self.run_cli("queue", "cancel", bad)
+                self.assertEqual(code, 1)
+                self.assertIn("invalid queue id", err)
+
+    def test_dashboard_failed_queue_alert_and_watch_drain(self):
+        squads = self.root / ".honjin" / "pmo" / "squads"
+        squads.mkdir(parents=True)
+        (squads / "abc.json").write_text(json.dumps({
+            "squad": "abc",
+            "mission": "que",
+            "status": "working",
+            "updated": "2026-12-09 12:00",
+            "goals": [{"text": "g", "done": False}],
+            "note": "",
+            "waiting_on_user": "",
+            "members": {"abc-lead": {"active": True}},
+        }))
+        item = hj.enqueue_message(self.root, "abc-lead", "lost", "pm", now_fn=lambda: 100.0)
+        hj._move_queue_item_to_failed(self.root, item, "timeout", 1900.0)
+
+        lead_pane = self.make_pane("abc-lead", "p1", status="idle")
+        with mock.patch.object(hj, "panes", return_value=[lead_pane]), \
+                mock.patch.object(hj, "pane_project_root", return_value=self.root):
+            rows, alerts = hj.snapshot(self.root)
+
+        self.assertTrue(any(s == "queue" and who == "abc-lead" and "timeout" in msg for s, who, msg in alerts))
+        screen = hj.render(rows, alerts, set(), 140)
+        self.assertIn("Needs attention", screen)
+        self.assertIn(f"[queue] abc-lead: message {item['id']} failed (timeout)", screen)
+
+        # watch_dashboard drains pending queue when non-empty and reuses fetched pane_list
+        pending = hj.enqueue_message(self.root, "abc-lead", "wake", "pm")
+        args = mock.Mock(watch=False, interval=1.0, no_ui=True)
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append([str(c) for c in cmd])
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(hj, "panes", return_value=[lead_pane]) as mock_panes, \
+                mock.patch.object(hj, "pane_project_root", return_value=self.root), \
+                mock.patch.object(hj, "run", side_effect=fake_run), \
+                contextlib.redirect_stdout(io.StringIO()):
+            hj.watch_dashboard(args, self.root, "", None, None)
+
+        mock_panes.assert_called_once()
+        self.assertEqual(calls, [["herdr", "agent", "prompt", "p1", "from: pm\nwake"]])
+        self.assertFalse(hj.queue_item_path(self.root, pending["id"]).exists())
 
 
 class HonjinConventions(unittest.TestCase):
