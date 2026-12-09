@@ -19,4 +19,4 @@ Send every report/question to lead with `hj send <squad>-lead --body -` (or `--b
 
 ## Optional manual handoff
 
-Before a planned worker or CLI transition, at a verified milestone in a long task, or with a completion report, you may prepare a handoff note using [`handoff.md`](handoff.md). It is not required every turn or for short, standalone work. Send the note to the lead; do not assume the next assignee will receive it. The lead decides whether to include its path in a next task file.
+Before a planned worker or CLI transition, at a verified milestone in a long task, or with a completion report, you may prepare a handoff note using [`handoff.md`](handoff.md). It is not required every turn or for short, standalone work. Save it as a separate Markdown file using the `report=` path from `hj.py report-path` (not `attachments=`), then report that path to the lead. The lead decides whether to include its path in a next task file; do not assume the next assignee will receive it.
