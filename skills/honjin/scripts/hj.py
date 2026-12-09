@@ -604,6 +604,7 @@ def approve_workspace_trust(agent_name, workdir):
 def spawn(
     root, name, agent_type, project, anchor, split, model, prompt,
     *, pending_callback=None, existing_pane_id=None, start_agent=True, send_prompt=True,
+    approve_trust=True,
 ):
     """Create/reuse a pane, start the CLI and send the boot prompt. Returns pane_id."""
     honjin = honjin_name(root)
@@ -645,7 +646,7 @@ def spawn(
                         raise StartupPending(name, pane_id, "start")
                 else:
                     raise Fail(f"could not start {name} (herdr agent start exit {p.returncode})")
-        elif agent_type == "antigravity" and pending_callback and send_prompt:
+        elif agent_type == "antigravity" and pending_callback and send_prompt and approve_trust:
             # Resume from the prompt phase: the trust dialog may still be on screen.
             approve_workspace_trust(agent_name, project)
         if send_prompt:
@@ -1660,7 +1661,7 @@ def workspace_exists_for_squad(state):
 
 
 def resume_anchor(root, state):
-    """Anchor for resumed members: lead pane if alive, else workspace root pane, else fail."""
+    """Anchor for resumed members: lead pane, workspace root, workspace pane, else fail."""
     honjin = honjin_name(root)
     s = state["squad"]
     # prefer existing lead pane
@@ -1680,8 +1681,21 @@ def resume_anchor(root, state):
                     root_pane = w.get("root_pane_id") or w.get("root_pane")
                     if isinstance(root_pane, dict):
                         root_pane = root_pane.get("pane_id")
-                    if root_pane:
-                        return root_pane, "v", "workspace-root"
+                    if isinstance(root_pane, str) and root_pane.strip():
+                        return root_pane.strip(), "v", "workspace-root"
+        except Exception:
+            pass
+        try:
+            workspace_panes = herdr("pane", "list", "--workspace", ws).get("panes", [])
+            for workspace_pane in workspace_panes:
+                if not isinstance(workspace_pane, dict):
+                    continue
+                pane_workspace = workspace_pane.get("workspace_id")
+                if pane_workspace is not None and pane_workspace != ws:
+                    continue
+                pane_id = workspace_pane.get("pane_id")
+                if isinstance(pane_id, str) and pane_id.strip():
+                    return pane_id.strip(), "v", "workspace-pane"
         except Exception:
             pass
     raise Fail(
@@ -1808,6 +1822,12 @@ def cmd_resume(args):
                         )
                         startup_phase = health.get("startup_phase", "start")
                         prompt_attempted = health.get("prompt_attempted", False)
+                        already_started_pending_start = (
+                            health["status"] == "startup_pending"
+                            and startup_phase == "start"
+                            and agent_type == "antigravity"
+                            and health.get("agent_status") in ("idle", "working", "done")
+                        )
             if skip_msg:
                 print(skip_msg)
                 continue
@@ -1851,8 +1871,9 @@ def cmd_resume(args):
                     root, name, agent_type, project, anchor, split, model, prompt,
                     pending_callback=callback,
                     existing_pane_id=existing_pane_id,
-                    start_agent=(startup_phase != "prompt"),
+                    start_agent=(startup_phase != "prompt" and not already_started_pending_start),
                     send_prompt=True,
+                    approve_trust=not already_started_pending_start,
                 ) if callback else spawn(root, name, agent_type, project, anchor, split, model, prompt)
             except StartupPending as e:
                 print_pending_instructions(

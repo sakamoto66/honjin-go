@@ -1108,6 +1108,27 @@ class ReconcileResume(unittest.TestCase):
         worker = hj.load_squad(self.root, "abc")["members"]["abc-wk-impl"]
         self.assertFalse(worker.get("startup_pending", False))
 
+    def test_resume_pending_start_in_idle_pane_sends_prompt_without_restarting(self):
+        for status in ("idle", "working", "done"):
+            with self.subTest(agent_status=status):
+                self.write_pending_worker()
+                self.commands.clear()
+                self.herdr_calls.clear()
+                self.panes[1]["agent_status"] = status
+                with mock.patch.object(sys, "argv", [
+                    "hj.py", "resume", "abc", "--yes", "--member", "abc-wk-impl",
+                ]), mock.patch.object(hj, "approve_workspace_trust") as approve, \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    hj.main()
+
+                self.assertEqual([cmd[2] for cmd in self.commands], ["prompt"])
+                self.assertEqual(self.commands[0][3], "p-worker")
+                self.assertEqual(len([cmd for cmd in self.commands if cmd[2] == "prompt"]), 1)
+                self.assertFalse(any(call[:2] == ("pane", "split") for call in self.herdr_calls))
+                approve.assert_not_called()
+                worker = hj.load_squad(self.root, "abc")["members"]["abc-wk-impl"]
+                self.assertFalse(worker.get("startup_pending", False))
+
     def test_ambiguous_prompt_is_not_retried_without_explicit_retry(self):
         self.write_pending_worker(phase="prompt", prompt_attempted=True)
         with mock.patch.object(sys, "argv", ["hj.py", "resume", "abc", "--yes", "--member", "abc-wk-impl"]), \
@@ -1151,6 +1172,75 @@ class ReconcileResume(unittest.TestCase):
         self.assertEqual([cmd[2] for cmd in self.commands], ["prompt"])
         worker = hj.load_squad(self.root, "abc")["members"]["abc-wk-impl"]
         self.assertFalse(worker.get("startup_pending", False))
+
+    def run_recreated_workspace_resume(self, pane_list):
+        workdir = self.root / "recreated-workdir"
+        task_file = hj.persist_task(self.root, "abc", "abc-lead", "lead task")
+        self.write_squad({
+            "squad": "abc", "mission": "m", "status": "working", "created": "2026-01-01 00:00",
+            "goals": [{"text": "g", "done": False}], "note": "", "waiting_on_user": "",
+            "members": {
+                "abc-lead": {
+                    "type": "opencode", "dir": str(workdir), "model": "", "active": True,
+                    "task_file": task_file, "label": f"{self.honjin}:abc-lead",
+                },
+            },
+            "workdir": str(workdir), "branch": "", "reports": [], "workspace": "w1",
+        })
+        calls = []
+        created = {"workspace": False}
+
+        def fake_herdr(*args):
+            calls.append(args)
+            if args[:2] == ("workspace", "list"):
+                return {"workspaces": [{"workspace_id": "w2"}] if created["workspace"] else []}
+            if args[:2] == ("workspace", "create"):
+                created["workspace"] = True
+                return {"workspace": {"workspace_id": "w2"}}
+            if args[:2] == ("pane", "list"):
+                return {"panes": pane_list}
+            return {}
+
+        spawned = []
+
+        def fake_spawn(root, name, agent_type, project, anchor, split, model, prompt):
+            spawned.append((name, anchor))
+            return "p-new"
+
+        err = io.StringIO()
+        with mock.patch.object(hj, "herdr", side_effect=fake_herdr), \
+                mock.patch.object(hj, "spawn", side_effect=fake_spawn), \
+                mock.patch.object(hj, "record_spawned_member"), \
+                mock.patch.object(sys, "argv", [
+                    "hj.py", "resume", "abc", "--yes", "--recreate-workspace",
+                ]), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            try:
+                hj.main()
+                error = None
+            except SystemExit as exc:
+                error = exc
+        return calls, spawned, error, err.getvalue()
+
+    def test_resume_recreated_workspace_uses_target_workspace_pane_as_anchor(self):
+        calls, spawned, error, _stderr = self.run_recreated_workspace_resume([
+            {"pane_id": "p-foreign", "workspace_id": "w-other"},
+            {"pane_id": "p-anchor", "workspace_id": "w2"},
+        ])
+
+        self.assertIsNone(error)
+        self.assertEqual(spawned, [("abc-lead", "p-anchor")])
+        self.assertIn(("pane", "list", "--workspace", "w2"), calls)
+        self.assertNotIn(("pane", "list"), calls)
+
+    def test_resume_recreated_workspace_fails_without_valid_workspace_pane(self):
+        calls, spawned, error, stderr = self.run_recreated_workspace_resume([
+            {}, {"pane_id": "  "}, {"pane_id": "p-foreign", "workspace_id": "w-other"},
+        ])
+
+        self.assertIsNotNone(error)
+        self.assertEqual(spawned, [])
+        self.assertIn(("pane", "list", "--workspace", "w2"), calls)
+        self.assertIn("no live lead pane and no reusable herdr workspace", stderr)
 
     def test_retry_prompt_requires_explicit_yes_and_single_member(self):
         for argv in (
