@@ -1173,20 +1173,33 @@ class ReconcileResume(unittest.TestCase):
         worker = hj.load_squad(self.root, "abc")["members"]["abc-wk-impl"]
         self.assertFalse(worker.get("startup_pending", False))
 
-    def run_recreated_workspace_resume(self, pane_list):
+    def run_recreated_workspace_resume(self, pane_list, foreign_lead=False):
         workdir = self.root / "recreated-workdir"
         task_file = hj.persist_task(self.root, "abc", "abc-lead", "lead task")
+        members = {
+            "abc-lead": {
+                "type": "opencode", "dir": str(workdir), "model": "", "active": True,
+                "task_file": task_file, "label": f"{self.honjin}:abc-lead",
+            },
+        }
+        if foreign_lead:
+            worker_task = hj.persist_task(self.root, "abc", "abc-wk-impl", "worker task")
+            members["abc-lead"]["dir"] = str(self.root)
+            members["abc-wk-impl"] = {
+                "type": "opencode", "dir": str(workdir), "model": "", "active": True,
+                "task_file": worker_task, "label": f"{self.honjin}:abc-wk-impl",
+            }
         self.write_squad({
             "squad": "abc", "mission": "m", "status": "working", "created": "2026-01-01 00:00",
             "goals": [{"text": "g", "done": False}], "note": "", "waiting_on_user": "",
-            "members": {
-                "abc-lead": {
-                    "type": "opencode", "dir": str(workdir), "model": "", "active": True,
-                    "task_file": task_file, "label": f"{self.honjin}:abc-lead",
-                },
-            },
+            "members": members,
             "workdir": str(workdir), "branch": "", "reports": [], "workspace": "w1",
         })
+        if foreign_lead:
+            self.panes = [{
+                "pane_id": "p-old-lead", "label": f"{self.honjin}:abc-lead",
+                "cwd": str(self.root), "agent_status": "idle", "workspace_id": "w1",
+            }]
         calls = []
         created = {"workspace": False}
 
@@ -1229,6 +1242,17 @@ class ReconcileResume(unittest.TestCase):
 
         self.assertIsNone(error)
         self.assertEqual(spawned, [("abc-lead", "p-anchor")])
+        self.assertIn(("pane", "list", "--workspace", "w2"), calls)
+        self.assertNotIn(("pane", "list"), calls)
+
+    def test_resume_recreated_workspace_ignores_foreign_same_label_lead_pane(self):
+        calls, spawned, error, _stderr = self.run_recreated_workspace_resume(
+            [{"pane_id": "p-anchor", "workspace_id": "w2"}],
+            foreign_lead=True,
+        )
+
+        self.assertIsNone(error)
+        self.assertEqual(spawned, [("abc-wk-impl", "p-anchor")])
         self.assertIn(("pane", "list", "--workspace", "w2"), calls)
         self.assertNotIn(("pane", "list"), calls)
 

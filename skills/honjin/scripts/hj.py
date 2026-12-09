@@ -1664,16 +1664,27 @@ def resume_anchor(root, state):
     """Anchor for resumed members: lead pane, workspace root, workspace pane, else fail."""
     honjin = honjin_name(root)
     s = state["squad"]
+    ws = state.get("workspace")
+    workspace_panes = None
+    if ws:
+        try:
+            response_panes = herdr("pane", "list", "--workspace", ws).get("panes", [])
+            workspace_panes = [
+                pane for pane in response_panes
+                if isinstance(pane, dict)
+                and (pane.get("workspace_id") is None or pane.get("workspace_id") == ws)
+            ]
+        except Exception:
+            workspace_panes = []
     # prefer existing lead pane
     lead_name = f"{s}-lead"
     lead = state.get("members", {}).get(lead_name, {})
     lead_label = lead.get("label") or role_label(honjin, "lead", s)
     pane = None
     with contextlib.suppress(Exception):
-        pane = labeled(lead_label, root)
+        pane = labeled(lead_label, root, workspace_panes) if ws else labeled(lead_label, root)
     if pane:
         return pane["pane_id"], "v", "lead-pane"
-    ws = state.get("workspace")
     if ws:
         try:
             for w in herdr("workspace", "list").get("workspaces", []):
@@ -1686,7 +1697,6 @@ def resume_anchor(root, state):
         except Exception:
             pass
         try:
-            workspace_panes = herdr("pane", "list", "--workspace", ws).get("panes", [])
             for workspace_pane in workspace_panes:
                 if not isinstance(workspace_pane, dict):
                     continue
