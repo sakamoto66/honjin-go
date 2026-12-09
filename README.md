@@ -2,7 +2,7 @@
   <img src="assets/kakuyoku-icon.png" alt="kakuyoku icon" width="220">
 </p>
 
-<h1 align="center">Kakuyoku<br>鶴翼の陣</h1>
+<h1 align="center">kakuyoku</h1>
 
 <p align="center">
   Delegate multiple development tasks in parallel to a team of AI coding agents—so you can focus on spec decisions.<br>
@@ -102,7 +102,7 @@ It has been used with herdr 0.9.5 on Linux (WSL2). It has not been verified on m
 Install the skill globally with the [skills CLI](https://github.com/vercel-labs/skills):
 
 ```bash
-npx skills add sakamoto66/kakuyoku -g
+npx skills add sakamoto66/kakuyoku-skill -g
 ```
 
 ### Uninstall
