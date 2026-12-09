@@ -19,7 +19,7 @@ Send honjin messages with `hj send <role> --body -` (or `--body-file`). Reports 
 - Contents: behavior, out of scope, options with recommendation, open points. Small no-user-visible-behavior fix may skip spec if request file is enough.
 - Investigation: delegate broad search/log reading to an `inv` worker and require conclusion + evidence. Read directly when a few files are enough. Lead owns the spec.
 - **User decides user-visible behavior additions/changes.** Neither lead nor pm decides. Applies during implementation too.
-- **Ask user directly in this pane** (not via pm). Before asking: set `hj state <squad> --status waiting_user --waiting-user "…"`, then send pm `[consult]` saying you are waiting for spec answer (include herdr workspace/pane). Ask with background-free options and recommendation.
+- **Ask user directly in this pane** (not via pm). Before asking: set `hj state <squad> --status waiting_user --waiting-user "…"`, then send pm a short wait-only `[report]` (e.g. `[report] <squad> / waiting for user in <workspace>/<pane>`). This notice must only report that lead is waiting for the user and identify the herdr workspace/pane — do NOT include the question body or options. Ask the user in this pane with background-free options and recommendation.
 - After answer: clear `--waiting-user ""`, restore status, record user's words verbatim in spec, send pm gist as `[report]`.
 - Only spec is discussed directly with user. Permissions (paid API, deletion, etc.) still go through pm.
 - When answering worker spec questions, update the spec first, then notify affected workers.

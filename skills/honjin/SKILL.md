@@ -49,10 +49,14 @@ user ⇔ lead (spec questions only, in lead pane)
 ```
 
 - Send every honjin message with `hj send <to> --body -` or `--body-file <path>`. Do not pass the body as a CLI argument. Do not use `SendMessage`, `send_message`, or `swarm`.
-- `hj send` resolves the pane label, checks project root, delivers via `herdr agent prompt <pane-id>`, and prefixes `from: <your role>`. The message is the prompt; there is no inbox.
+- `hj send` resolves the pane label, checks project root, prefixes `from: <your role>`, and uses lightweight timing-controlled delivery (the message is the prompt; there is no inbox):
+  - **Fast path**: When the recipient has no queued messages, is not `blocked`, and its pane is not `focused` (delivery proceeds during `working`), `hj send` delivers immediately via `herdr agent prompt <pane-id>` without starting any background worker.
+  - **Queued delivery**: When the recipient is `blocked`, its pane is `focused`, or earlier messages are queued for it, `hj send` queues the message under `.honjin/pmo/queue/` and starts a single on-demand drainer (`hj queue drain`, which exits once the queue is empty). For `focused` panes, delivery waits until visible output stops changing for ~4 seconds so user typing is not interrupted.
+  - **Timeouts & queue management**: Messages that exceed the timeout (default 30 minutes; `--timeout SECONDS`) or whose pane is gone move to `.honjin/pmo/queue/failed/` and surface as alerts in `hj dashboard` (`Needs attention`) and `hj queue list`. Use `hj send --no-queue` to bypass queuing, and `hj queue list|flush|cancel` to inspect or manage queued/failed messages.
 - First line: `[kind] <squad|-> / subject`. Kinds: `request`, `consult`, `decision`, `report`, `abort`.
 - Put long content in a file and send the path.
-- If delivery fails because the recipient is blocked on a permission/question prompt (`agent_blocked`), tell the user which pane is waiting. Only the user answers it; never force the prompt.
+- If a recipient is blocked on a permission/question prompt (`agent_blocked`), queued delivery holds the message until unblocked (or `hj send --no-queue` fails immediately). Tell the user in plain text which pane is waiting — only the user answers it; never force the prompt.
+- For the `user ⇔ lead` spec-question flow: `lead` asks the user in the `lead` pane and notifies `pm` with a short wait-only `[report]` identifying only the herdr workspace/pane (no question body or options). `pm` notifies the user in plain text only, without re-presenting the question/options or opening an interactive question UI (`ask_question`, `AskUserQuestion`, etc.).
 - Sideways agreements that change scope/policy/spec must be reported upward and decided by the role above.
 - While waiting for a reply, end your turn. Do not sleep/poll. Resume when a message arrives.
 
@@ -97,6 +101,7 @@ Records live in `.honjin/` at the main checkout (`root`). Do not write them insi
 | `pmo/state.md` | Overall resumable summary | pmo |
 | `pmo/issues.json` | Issues outside missions (`hj issue` only) | pmo |
 | `pmo/artifacts.json` | User-viewable external paths (`hj artifact` only) | pm |
+| `pmo/queue/` | Pending/failed message queue (`hj send` / `hj queue`) | hj |
 | `pmo/*` other files | Standards / environment notes | pmo |
 
 Use `hj report-path <squad> <title>` for report paths.
