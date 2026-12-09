@@ -1,13 +1,13 @@
 # AGENTS.md
 
-`kakuyoku-skill` リポジトリにおける開発エージェントおよびコントリビューター向けの共通ルール索引です。
+`honjin-skill` リポジトリにおける開発エージェントおよびコントリビューター向けの共通ルール索引です。
 
 ## リポジトリ構成
 
-- `skills/kakuyoku/` — スキル本体
+- `skills/honjin/` — スキル本体
   - `SKILL.md` — 共有プロトコル・ロール定義
   - `references/` — ロール別手順書（`pm.md`, `pmo.md`, `lead.md`, `worker.md`）
-  - `scripts/ky.py` — `kakuyoku` 管理 CLI
+  - `scripts/hj.py` — `honjin` 管理 CLI
   - `scripts/ui.py` — ローカル Report UI サーバー
 - `tests/` — Python 標準ライブラリ `unittest` ベースのテストスイート
 - `README.md` / `README.ja.md` — 利用者向けドキュメント（英語・日本語）
@@ -15,7 +15,7 @@
 
 ## 技術制約・テスト
 
-- `skills/kakuyoku/scripts/` 配下のスクリプトは **Python 3.9+ の標準ライブラリのみ**で動作させること。外部 PyPI 依存を追加しない。
+- `skills/honjin/scripts/` 配下のスクリプトは **Python 3.9+ の標準ライブラリのみ**で動作させること。外部 PyPI 依存を追加しない。
 - 変更後はリポジトリルートで以下のテストを実行し、全件通過を確認すること:
   ```bash
   python3 -m unittest discover -s tests
@@ -23,7 +23,7 @@
 
 ## ドキュメント整合性
 
-- `skills/kakuyoku/` 内の手順（`SKILL.md`, `references/*.md`）やスクリプト仕様（`ky.py`, `ui.py`）を変更する場合は、`README.md` および `README.ja.md` との整合性を保つこと。
+- `skills/honjin/` 内の手順（`SKILL.md`, `references/*.md`）やスクリプト仕様（`hj.py`, `ui.py`）を変更する場合は、`README.md` および `README.ja.md` との整合性を保つこと。
 
 ## セキュリティ・外部データ・秘密情報
 

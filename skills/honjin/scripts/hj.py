@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""kakuyoku operations: herdr layout and messages, squad state, dashboard.
+"""honjin operations: herdr layout and messages, squad state, dashboard.
 
-Run `ky.py <command> -h` for options. Needs herdr, git and python 3.9+; `init` checks them.
+Run `hj.py <command> -h` for options. Needs herdr, git and python 3.9+; `init` checks them.
 """
 
 import argparse
@@ -24,12 +24,12 @@ from datetime import datetime
 from pathlib import Path
 
 HOME = Path.home()
-WT_HOME = Path(os.environ.get("HJ_WT_HOME") or HOME / ".kakuyoku-wt")
+WT_HOME = Path(os.environ.get("HJ_WT_HOME") or HOME / ".honjin-wt")
 SCRIPT = Path(__file__).resolve()
 SKILL_DIR = SCRIPT.parent.parent
 
 TYPES = ("claude-code", "antigravity", "opencode")
-# kakuyoku type -> kind accepted by `herdr agent start`.
+# honjin type -> kind accepted by `herdr agent start`.
 HERRDR_KINDS = {"claude-code": "claude", "antigravity": "agy", "opencode": "opencode"}
 SQUAD_STATES = ("planning", "working", "review", "waiting_user", "done", "aborted", "closed")
 FINISHED = ("done", "aborted", "closed")
@@ -85,7 +85,7 @@ MIN_PYTHON = (3, 9)
 
 
 def check_requirements():
-    """(missing, warnings): what stops kakuyoku from running, and what only limits some of its work."""
+    """(missing, warnings): what stops honjin from running, and what only limits some of its work."""
     missing, warnings = [], []
     if sys.version_info < MIN_PYTHON:
         missing.append("python %d.%d or later is required" % MIN_PYTHON)
@@ -134,12 +134,12 @@ def project_root_at(path):
         if common.name == ".git":
             return common.parent
     for d in (cwd, *cwd.parents):
-        if d != HOME and (d / ".kakuyoku").is_dir():
+        if d != HOME and (d / ".honjin").is_dir():
             return d
     return cwd
 
 
-def _validate_ky_root(raw):
+def _validate_hj_root(raw):
     """Validate and canonicalize HJ_ROOT to an existing directory."""
     if not raw or not raw.strip():
         raise Fail("invalid HJ_ROOT: empty path")
@@ -156,9 +156,9 @@ def _validate_ky_root(raw):
 
 
 def project_root():
-    """Main checkout (also from a worktree); outside git, the nearest .kakuyoku."""
+    """Main checkout (also from a worktree); outside git, the nearest .honjin."""
     if "HJ_ROOT" in os.environ:
-        return _validate_ky_root(os.environ["HJ_ROOT"])
+        return _validate_hj_root(os.environ["HJ_ROOT"])
     return project_root_at(Path.cwd())
 
 
@@ -166,15 +166,15 @@ def slug(text):
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "project"
 
 
-def kakuyoku_name(root):
+def honjin_name(root):
     # Non-cryptographic deterministic identifier; SHA-1 is kept for backward compatibility
     # with existing pane labels and worktree directory names.
     digest = hashlib.sha1(str(root).encode(), usedforsecurity=False).hexdigest()[:4]
-    return f"ky-{slug(root.name)[:24]}-{digest}"
+    return f"hj-{slug(root.name)[:24]}-{digest}"
 
 
 def data_dir(root):
-    return root / ".kakuyoku"
+    return root / ".honjin"
 
 
 def squads_dir(root):
@@ -230,7 +230,7 @@ def relative_to_root(root, path):
 
 
 def persist_task(root, squad, name, task_text, source=None):
-    """Store the boot task under .kakuyoku so resume can read it after reboot."""
+    """Store the boot task under .honjin so resume can read it after reboot."""
     path = prompts_dir(root) / f"{name}.md"
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(f".tmp{os.getpid()}")
@@ -279,30 +279,30 @@ def panes_in_workspace(workspace_id):
     ]
 
 
-def role_label(kakuyoku, role, squad=None):
-    """Herdr pane label: <kakuyoku>:<role> or <kakuyoku>:<squad>-<role>."""
-    return f"{kakuyoku}:{squad}-{role}" if squad else f"{kakuyoku}:{role}"
+def role_label(honjin, role, squad=None):
+    """Herdr pane label: <honjin>:<role> or <honjin>:<squad>-<role>."""
+    return f"{honjin}:{squad}-{role}" if squad else f"{honjin}:{role}"
 
 
-def squad_member_label(kakuyoku, squad, member_name):
+def squad_member_label(honjin, squad, member_name):
     if member_name == f"{squad}-lead":
-        return role_label(kakuyoku, "lead", squad)
+        return role_label(honjin, "lead", squad)
     prefix = f"{squad}-wk-"
     if member_name.startswith(prefix):
-        return role_label(kakuyoku, f"wk-{member_name[len(prefix):]}", squad)
+        return role_label(honjin, f"wk-{member_name[len(prefix):]}", squad)
     return None
 
 
-def member_label(kakuyoku, member_name):
+def member_label(honjin, member_name):
     """Pane label for a member name such as pm, pmo, abc-lead or abc-wk-impl."""
     if member_name in ("pm", "pmo"):
-        return role_label(kakuyoku, member_name)
+        return role_label(honjin, member_name)
     match = re.fullmatch(r"([a-z]{3})-(lead|wk-.+)", member_name)
-    return squad_member_label(kakuyoku, match.group(1), member_name) if match else None
+    return squad_member_label(honjin, match.group(1), member_name) if match else None
 
 
 @contextlib.contextmanager
-def _file_lock(path, *, blocking=True, busy_message="already locked by another ky process"):
+def _file_lock(path, *, blocking=True, busy_message="already locked by another hj process"):
     """Hold an exclusive flock on path for the block.
 
     With blocking=False, a lock already held fails at once with Fail(busy_message).
@@ -327,18 +327,18 @@ def hashed_lock_path(root, kind, key):
 
 @contextlib.contextmanager
 def role_lock(root, label):
-    """Serialize claims for one logical kakuyoku/squad role across ky processes."""
+    """Serialize claims for one logical honjin/squad role across hj processes."""
     with _file_lock(
         hashed_lock_path(root, "role", label),
         blocking=False,
-        busy_message=f"role {label!r} is already being claimed by another ky process",
+        busy_message=f"role {label!r} is already being claimed by another hj process",
     ):
         yield
 
 
 @contextlib.contextmanager
 def squad_lock(root, squad):
-    """Serialize updates to one squad's state across ky processes."""
+    """Serialize updates to one squad's state across hj processes."""
     with _file_lock(hashed_lock_path(root, "squad", squad)):
         yield
 
@@ -465,7 +465,7 @@ def launch_type(requested):
         return agent_type
     valid = re.fullmatch(r"[a-z0-9][a-z0-9-]*", agent_type)
     if valid and agent_type in herdr_kind_list():
-        print(f"warning: {agent_type} is not verified with kakuyoku", file=sys.stderr)
+        print(f"warning: {agent_type} is not verified with honjin", file=sys.stderr)
         return agent_type
     raise Fail(
         f"herdr has no agent kind that can start {agent_type!r}. Nothing was started.\n"
@@ -483,9 +483,9 @@ def launch_model(agent_type, requested):
 
 
 def herdr_agent_name(root, name):
-    """Herdr agent name: [a-z][a-z0-9_-]{0,31}, unique within the project kakuyoku."""
-    base = re.sub(r"[^a-z0-9_-]+", "-", f"ky-{kakuyoku_name(root)[-4:]}-{name}".lower()).strip("-_")
-    return (base or "ky-agent")[:32].rstrip("-_")
+    """Herdr agent name: [a-z][a-z0-9_-]{0,31}, unique within the project honjin."""
+    base = re.sub(r"[^a-z0-9_-]+", "-", f"hj-{honjin_name(root)[-4:]}-{name}".lower()).strip("-_")
+    return (base or "hj-agent")[:32].rstrip("-_")
 
 
 def pane_agent_session(pane):
@@ -526,7 +526,7 @@ def record_spawned_member(root, squad, name, pane_id):
         member_state = state.get("members", {}).get(name)
         if not member_state:
             return
-        member_state["label"] = pane.get("label") or member_label(kakuyoku_name(root), name) or ""
+        member_state["label"] = pane.get("label") or member_label(honjin_name(root), name) or ""
         member_state["pane_id_last"] = pane_id
         session_id = pane_agent_session(pane)
         if session_id:
@@ -547,7 +547,7 @@ def update_startup_state(root, squad, name, pane_id, phase=None, prompt_attempte
             raise Fail(f"cannot save startup state: {name} is not a member of {squad}")
         if pane_id:
             member_state["pane_id_last"] = pane_id
-        member_state["label"] = member_label(kakuyoku_name(root), name) or ""
+        member_state["label"] = member_label(honjin_name(root), name) or ""
         if phase is None:
             for key in ("startup_pending", "startup_phase", "startup_prompt_attempted"):
                 member_state.pop(key, None)
@@ -613,7 +613,7 @@ def approve_workspace_trust(agent_name, workdir):
             return False
     except Exception:
         return False
-    sys.stderr.write(f"kakuyoku: auto-approved Workspace Trust for {agent_name} (workdir under WT_HOME)\n")
+    sys.stderr.write(f"honjin: auto-approved Workspace Trust for {agent_name} (workdir under WT_HOME)\n")
     return True
 
 
@@ -623,8 +623,8 @@ def spawn(
     approve_trust=True,
 ):
     """Create/reuse a pane, start the CLI and send the boot prompt. Returns pane_id."""
-    kakuyoku = kakuyoku_name(root)
-    label = member_label(kakuyoku, name)
+    honjin = honjin_name(root)
+    label = member_label(honjin, name)
     if not label:
         raise Fail(f"{name} is not a valid member role")
     direction = "down" if split == "v" else "right"
@@ -703,9 +703,9 @@ def boot_prompt(root, name, role, task):
     )
     return (
         f"Read {skill} and {procedure}, "
-        f"then act as {name} of kakuyoku.\n"
+        f"then act as {name} of honjin.\n"
         "Write messages and reports in the user's language.\n"
-        f"kakuyoku={kakuyoku_name(root)} root={root} ky={script}\n"
+        f"honjin={honjin_name(root)} root={root} hj={script}\n"
         f"{task}"
     )
 
@@ -717,19 +717,19 @@ def print_pending_instructions(squad, name, label, pane_id, workdir, *, prompt_a
     )
     print(
         "Inspect that pane and personally resolve any displayed workspace trust/permission prompt; "
-        "ky will not approve it or send another prompt automatically.",
+        "hj will not approve it or send another prompt automatically.",
         file=sys.stderr,
     )
-    print(f"then run: ky resume {squad} --dry-run", file=sys.stderr)
+    print(f"then run: hj resume {squad} --dry-run", file=sys.stderr)
     if prompt_attempted:
         print(
             "If the pane confirms the boot prompt was not received, an explicit retry may duplicate "
-            "a prompt that was delivered: ky resume "
+            "a prompt that was delivered: hj resume "
             f"{squad} --member {name} --retry-prompt --yes",
             file=sys.stderr,
         )
     else:
-        print(f"after resolving the prompt, run: ky resume {squad} --yes", file=sys.stderr)
+        print(f"after resolving the prompt, run: hj resume {squad} --yes", file=sys.stderr)
 
 
 def read_task(path):
@@ -760,9 +760,9 @@ def cmd_init(args):
     require_all()
     agent_type = launch_type(args.type)
     root = project_root()
-    kakuyoku = kakuyoku_name(root)
+    honjin = honjin_name(root)
     squads_dir(root).mkdir(parents=True, exist_ok=True)
-    label = role_label(kakuyoku, "pm")
+    label = role_label(honjin, "pm")
     with role_lock(root, label):
         pane = herdr("pane", "get", os.environ["HERDR_PANE_ID"])["pane"]
         if pane_project_root(pane, label) != root:
@@ -776,12 +776,12 @@ def cmd_init(args):
                 .stdout.strip()
             )
             text = exclude.read_text() if exclude.exists() else ""
-            if ".kakuyoku/" not in text.splitlines():
+            if ".honjin/" not in text.splitlines():
                 exclude.parent.mkdir(parents=True, exist_ok=True)
-                exclude.write_text(text.rstrip("\n") + ("\n" if text else "") + ".kakuyoku/\n")
+                exclude.write_text(text.rstrip("\n") + ("\n" if text else "") + ".honjin/\n")
         herdr("pane", "rename", pane["pane_id"], label)
-    print(f"kakuyoku={kakuyoku}\nroot={root}\ntype={agent_type}\nky={shlex.quote(str(SCRIPT))}")
-    print("next: place pmo and the dashboard with `ky pmo`")
+    print(f"honjin={honjin}\nroot={root}\ntype={agent_type}\nhj={shlex.quote(str(SCRIPT))}")
+    print("next: place pmo and the dashboard with `hj pmo`")
     for hint in methods_hints(root):
         print(f"methods: {hint} (see references/pm.md)")
     # Detect dead active squads after reboot etc. Never auto-restart.
@@ -796,29 +796,29 @@ def cmd_init(args):
         print(f"warning: active members appear dead/missing (no auto-restart): {squads}")
         for r in dead:
             print(f"  - {r['squad']} {r['member']}: {r['status']} ({r.get('reason') or r.get('agent_status') or 'unknown'})")
-        print("resume (explicit): ky.py reconcile  # details")
+        print("resume (explicit): hj.py reconcile  # details")
         for s in sorted({r["squad"] for r in dead}):
-            print(f"resume (explicit): ky.py resume {s} --dry-run")
-            print(f"resume (explicit): ky.py resume {s} --yes")
+            print(f"resume (explicit): hj.py resume {s} --dry-run")
+            print(f"resume (explicit): hj.py resume {s} --yes")
 
 
-def pm_pane(root, kakuyoku):
+def pm_pane(root, honjin):
     """Resolve this project's unique pm pane, or label this verified caller pane."""
-    label = role_label(kakuyoku, "pm")
+    label = role_label(honjin, "pm")
     with role_lock(root, label):
         pm = labeled(label, root)
         if pm:
             return pm
         if not squads_dir(root).is_dir():
-            raise Fail("there is no pm pane. Run `ky.py init` first")
+            raise Fail("there is no pm pane. Run `hj.py init` first")
         pane = herdr("pane", "get", os.environ["HERDR_PANE_ID"])["pane"]
         if pane_project_root(pane, label) != Path(root).resolve():
             raise Fail(f"the current pane does not belong to this project root ({root}); it cannot be labeled pm")
         old = pane.get("label") or ""
         # A caller already labeled as any pm/pmo/dashboard/squad role cannot be claimed as pm.
         _, colon, role = old.rpartition(":")
-        if old.startswith(f"{kakuyoku}:") or (colon and re.fullmatch(r"pmo|dashboard|[a-z]{3}-(lead|wk-.+)", role)):
-            raise Fail(f"there is no pm pane, and this pane belongs to another role ({old}). Run `ky.py pmo` in pm's pane")
+        if old.startswith(f"{honjin}:") or (colon and re.fullmatch(r"pmo|dashboard|[a-z]{3}-(lead|wk-.+)", role)):
+            raise Fail(f"there is no pm pane, and this pane belongs to another role ({old}). Run `hj.py pmo` in pm's pane")
         herdr("pane", "rename", pane["pane_id"], label)
         print(f"labeled this pane {label}" + (f" (it was {old})" if old else ""))
         return pane
@@ -827,9 +827,9 @@ def pm_pane(root, kakuyoku):
 def cmd_pmo(args):
     require_herdr()
     root = project_root()
-    kakuyoku = kakuyoku_name(root)
-    pm = pm_pane(root, kakuyoku)
-    pmo_label = role_label(kakuyoku, "pmo")
+    honjin = honjin_name(root)
+    pm = pm_pane(root, honjin)
+    pmo_label = role_label(honjin, "pmo")
     pmo = labeled(pmo_label, root)
     agent_type = None
     model = None
@@ -849,7 +849,7 @@ def cmd_pmo(args):
             pmo = labeled(pmo_label, root)
         if not pmo:
             raise Fail(f"pmo pane {pmo_label!r} was not created or could not be verified")
-        dashboard_label = role_label(kakuyoku, "dashboard")
+        dashboard_label = role_label(honjin, "dashboard")
         if not labeled(dashboard_label, root):
             pane_id = herdr(
                 "pane", "split", pmo["pane_id"], "--direction", "down", "--no-focus", "--cwd", str(root)
@@ -870,7 +870,7 @@ def check_squad_name(s):
 
 
 def make_worktree(root, rel, branch, base):
-    path = WT_HOME / f"{root.name}-{kakuyoku_name(root)[-4:]}" / rel
+    path = WT_HOME / f"{root.name}-{honjin_name(root)[-4:]}" / rel
     if path.exists():
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -901,7 +901,7 @@ def squad_branch_base(root):
 def cmd_squad_create(args):
     require_herdr()
     root = project_root()
-    kakuyoku = kakuyoku_name(root)
+    honjin = honjin_name(root)
     s = args.squad
     check_squad_name(s)
     task = read_task(args.task_file)
@@ -910,7 +910,7 @@ def cmd_squad_create(args):
     agent_type = launch_type(args.type)
     model = launch_model(agent_type, args.model)
     name = f"{s}-lead"
-    label = role_label(kakuyoku, "lead", s)
+    label = role_label(honjin, "lead", s)
     with role_lock(root, label):
         with squad_lock(root, s):
             if squad_path(root, s).exists():
@@ -924,7 +924,7 @@ def cmd_squad_create(args):
                 "workdir": str(root), "branch": "", "reports": [],
             }
             if is_git(root) and not args.no_worktree:
-                branch = f"ky/{s}/main"
+                branch = f"hj/{s}/main"
                 base = args.base if args.base is not None else squad_branch_base(root)
                 state["workdir"] = str(make_worktree(root, f"{s}/main", branch, base))
                 state["branch"] = branch
@@ -990,14 +990,14 @@ def member(agent_type, project, model, root, task_file=""):
 
 def worker_anchor(root, s, state):
     """Where the next worker goes: three columns under the lead, then stack them."""
-    kakuyoku = kakuyoku_name(root)
-    lead_pane = labeled(role_label(kakuyoku, "lead", s), root)
+    honjin = honjin_name(root)
+    lead_pane = labeled(role_label(honjin, "lead", s), root)
     if not lead_pane:
         raise Fail(f"there is no {s}-lead pane")
     lead = lead_pane["pane_id"]
     ids = set()
     for name, member_state in state["members"].items():
-        label = squad_member_label(kakuyoku, s, name)
+        label = squad_member_label(honjin, s, name)
         if member_state.get("active") and label and "-wk-" in name:
             worker_pane = labeled(label, root)
             if worker_pane:
@@ -1018,15 +1018,15 @@ def worker_anchor(root, s, state):
 
 def equalize_columns(root, s):
     """Give the worker columns equal widths while they are still a single row."""
-    kakuyoku = kakuyoku_name(root)
-    lead_pane = labeled(role_label(kakuyoku, "lead", s), root)
+    honjin = honjin_name(root)
+    lead_pane = labeled(role_label(honjin, "lead", s), root)
     if not lead_pane:
         return
     lead = lead_pane["pane_id"]
     state = load_squad(root, s)
     ids = set()
     for name, member_state in state["members"].items():
-        label = squad_member_label(kakuyoku, s, name)
+        label = squad_member_label(honjin, s, name)
         if member_state.get("active") and label and "-wk-" in name:
             worker_pane = labeled(label, root)
             if worker_pane:
@@ -1065,7 +1065,7 @@ def cmd_worker(args):
     task = read_task(args.task_file)
     if not task:
         raise Fail("the request in --task-file is empty")
-    label = role_label(kakuyoku_name(root), f"wk-{args.role}", s)
+    label = role_label(honjin_name(root), f"wk-{args.role}", s)
     with role_lock(root, label):
         with squad_state(root, s) as state:
             if state["status"] in FINISHED:
@@ -1081,7 +1081,7 @@ def cmd_worker(args):
             if args.worktree:
                 if not state["branch"]:
                     raise Fail("this squad does not use a worktree")
-                branch = f"ky/{s}/{args.role}"
+                branch = f"hj/{s}/{args.role}"
                 workdir = make_worktree(root, f"{s}/{args.role}", branch, state["branch"])
                 extra += f"branch={branch} (merge into {state['branch']})\n"
             anchor, split = worker_anchor(root, s, state)
@@ -1135,7 +1135,7 @@ def cmd_worker(args):
 
 def despawn(root, sender, name, force):
     """Close the member's pane. Without force, refuse to stop a working or blocked agent."""
-    label = member_label(kakuyoku_name(root), name)
+    label = member_label(honjin_name(root), name)
     if not label:
         return False
     pane = labeled(label, root)
@@ -1150,7 +1150,7 @@ def despawn(root, sender, name, force):
 def cmd_release(args):
     root = project_root()
     name = f"{args.squad}-wk-{args.role}"
-    label = squad_member_label(kakuyoku_name(root), args.squad, name)
+    label = squad_member_label(honjin_name(root), args.squad, name)
     if not label:
         raise Fail(f"{name} is not a valid member role")
     with role_lock(root, label):
@@ -1199,7 +1199,7 @@ def stop_members(root, squad):
             active = state["members"].get(name, {}).get("active")
         if not active:
             continue
-        label = squad_member_label(kakuyoku_name(root), squad, name)
+        label = squad_member_label(honjin_name(root), squad, name)
         if not label:
             left.append(name)
             continue
@@ -1279,7 +1279,7 @@ def cmd_report_path(args):
 
 # ---------- issues ----------
 
-# Problems outside the running missions. `ky issue` is the only writer of this file.
+# Problems outside the running missions. `hj issue` is the only writer of this file.
 CLOSE_REASONS = ("resolved", "dropped")
 LOCAL_PATH = re.compile(r"/(?:home|Users|tmp|root|mnt|private|var/folders)/|~[/\\]|\b[A-Za-z]:[\\/]")
 SECRET_WORD = re.compile(
@@ -1341,7 +1341,7 @@ def save_issues(root, data):
 
 def issue_ref(number):
     """Local number for display. A bare #N would link to a GitHub issue or PR."""
-    return f"KY-{number}"
+    return f"HJ-{number}"
 
 
 def find_issue(data, number):
@@ -1474,7 +1474,7 @@ def cmd_issue_github(args):
         print(f"repo: {repo}\ntitle: {title}\nbody:\n{body}\n---")
         if warning:
             print(warning)
-        print(f"Not posted. To post: ky issue github {args.number} --repo {repo} --yes")
+        print(f"Not posted. To post: hj issue github {args.number} --repo {repo} --yes")
         return
     if warning:
         print(warning)
@@ -1525,8 +1525,8 @@ def pane_is_alive(pane):
 
 def member_health(root, state, name, member_state, pane_list=None):
     s = state["squad"]
-    kakuyoku = kakuyoku_name(root)
-    label = member_state.get("label") or squad_member_label(kakuyoku, s, name)
+    honjin = honjin_name(root)
+    label = member_state.get("label") or squad_member_label(honjin, s, name)
     if not label:
         return {
             "squad": s, "member": name, "label": label or "", "status": "label_conflict",
@@ -1647,8 +1647,8 @@ def print_reconcile(rows):
         print("")
         print("resume candidates (explicit only; no auto-restart):")
         for s in squads:
-            print(f"  ky.py resume {s} --dry-run")
-            print(f"  ky.py resume {s} --yes")
+            print(f"  hj.py resume {s} --dry-run")
+            print(f"  hj.py resume {s} --yes")
     else:
         print("")
         print("all active members are alive")
@@ -1678,7 +1678,7 @@ def workspace_exists_for_squad(state):
 
 def resume_anchor(root, state):
     """Anchor for resumed members: lead pane, workspace root, workspace pane, else fail."""
-    kakuyoku = kakuyoku_name(root)
+    honjin = honjin_name(root)
     s = state["squad"]
     ws = state.get("workspace")
     workspace_panes = None
@@ -1690,7 +1690,7 @@ def resume_anchor(root, state):
     # prefer existing lead pane
     lead_name = f"{s}-lead"
     lead = state.get("members", {}).get(lead_name, {})
-    lead_label = lead.get("label") or role_label(kakuyoku, "lead", s)
+    lead_label = lead.get("label") or role_label(honjin, "lead", s)
     pane = None
     with contextlib.suppress(Exception):
         pane = labeled(lead_label, root, workspace_panes) if ws else labeled(lead_label, root)
@@ -1809,12 +1809,12 @@ def cmd_resume(args):
             if r.get("prompt_attempted"):
                 print(
                     "    ordinary --yes will not resend this prompt; after inspecting, use "
-                    f"`ky resume {args.squad} --member {r['member']} --retry-prompt --yes` "
+                    f"`hj resume {args.squad} --member {r['member']} --retry-prompt --yes` "
                     "only if a retry is intended "
                     "(it may duplicate a delivered prompt)"
                 )
             else:
-                print(f"    after resolving any prompt, run `ky resume {args.squad} --yes`")
+                print(f"    after resolving any prompt, run `hj resume {args.squad} --yes`")
     if not args.yes:
         print("dry-run only. Re-run with --yes to start these members. Existing live members are never restarted.")
         return
@@ -1837,10 +1837,10 @@ def cmd_resume(args):
 
     # Resume lead first when needed so workers can anchor below it.
     plan.sort(key=lambda item: (0 if item[0]["member"].endswith("-lead") else 1, item[0]["member"]))
-    kakuyoku = kakuyoku_name(root)
+    honjin = honjin_name(root)
     for r, member_state, task, task_file in plan:
         name = r["member"]
-        label = r.get("label") or squad_member_label(kakuyoku, args.squad, name)
+        label = r.get("label") or squad_member_label(honjin, args.squad, name)
         if not label:
             raise Fail(f"{name} is not a valid member role")
         with role_lock(root, label):
@@ -1943,7 +1943,7 @@ def cmd_resume(args):
 
 def snapshot(root, pane_list=None):
     """Join squad state files with what herdr sees now."""
-    kakuyoku = kakuyoku_name(root)
+    honjin = honjin_name(root)
     if pane_list is None:
         pane_list = panes()
     rows, alerts = [], []
@@ -1955,7 +1955,7 @@ def snapshot(root, pane_list=None):
         for name, m in state["members"].items():
             if not m["active"]:
                 continue
-            label = squad_member_label(kakuyoku, s, name)
+            label = squad_member_label(honjin, s, name)
             if not label:
                 members[name] = "blocked"
                 alerts.append((s, name, f"unrecognized member role {name}"))
@@ -2094,7 +2094,7 @@ def fold_url(line, width):
 
 def render(rows, alerts, stalled, width, issues=(), ui_line=""):
     width = max(width, 8)  # wrap() needs room for the indent and one wide character
-    top = [clip(f"kakuyoku dashboard {now()}", width), *(fold_url(ui_line, width) if ui_line else [])]
+    top = [clip(f"honjin dashboard {now()}", width), *(fold_url(ui_line, width) if ui_line else [])]
     lines = legend(width)
     labels = {"blocked": "stopped at a permission or question prompt", "gone": "pane is missing"}
     if alerts or stalled:
@@ -2124,15 +2124,15 @@ def render(rows, alerts, stalled, width, issues=(), ui_line=""):
 
 
 def sender_name(root):
-    """This pane's member name, taken from its kakuyoku label."""
+    """This pane's member name, taken from its honjin label."""
     pane_id = os.environ.get("HERDR_PANE_ID")
     if not pane_id:
         raise Fail("run this inside a herdr pane (HERDR_PANE_ID is required)")
     pane = herdr("pane", "get", pane_id)["pane"]
     label = pane.get("label") or ""
-    prefix = f"{kakuyoku_name(root)}:"
+    prefix = f"{honjin_name(root)}:"
     if not label.startswith(prefix):
-        raise Fail(f"this pane is not labeled as a kakuyoku member ({label or 'no label'})")
+        raise Fail(f"this pane is not labeled as a honjin member ({label or 'no label'})")
     return label[len(prefix):]
 
 
@@ -2180,7 +2180,7 @@ def _atomic_write_json(path, data):
 
 @contextlib.contextmanager
 def queue_lock(root):
-    """Serialize queue file updates across ky processes."""
+    """Serialize queue file updates across hj processes."""
     with _file_lock(hashed_lock_path(root, "queue", "main")):
         yield
 
@@ -2310,7 +2310,7 @@ def drain_queue_once(
             return {"delivered": 0, "deferred": 0, "failed": 0, "pending": 0}
         if pane_list is None:
             pane_list = panes()
-        kakuyoku = kakuyoku_name(root)
+        honjin = honjin_name(root)
         delivered = deferred = failed = 0
         seen_recipients = set()
         for item in items:
@@ -2323,7 +2323,7 @@ def drain_queue_once(
                 _move_queue_item_to_failed(root, item, "timeout", now_ts)
                 failed += 1
                 continue
-            label = member_label(kakuyoku, to)
+            label = member_label(honjin, to)
             if not label:
                 _move_queue_item_to_failed(root, item, "pane_gone", now_ts)
                 failed += 1
@@ -2413,8 +2413,8 @@ def drain_queue_daemon(
 
 def send_message(root, to, body, sender=None, *, no_queue=False, timeout=None):
     """Deliver a message to a member's pane with `herdr agent prompt`, queueing when blocked or focused."""
-    kakuyoku = kakuyoku_name(root)
-    label = member_label(kakuyoku, to)
+    honjin = honjin_name(root)
+    label = member_label(honjin, to)
     if not label:
         raise Fail(f"{to!r} is not a member role")
     pane = labeled(label, root)
@@ -2540,14 +2540,14 @@ def cmd_queue_drain(args):
 
 def notify(root, squad, text):
     """Tell the user and prompt pm / the lead; an idle agent only reacts to a message."""
-    run(["herdr", "notification", "show", f"kakuyoku [{squad}]", "--body", text,
+    run(["herdr", "notification", "show", f"honjin [{squad}]", "--body", text,
          "--sound", "request"], check=False)
-    kakuyoku = kakuyoku_name(root)
-    body = f"[auto-monitor] kakuyoku [{squad}] {text}\nOnly the user answers permission prompts and questions. Do not approve on their behalf."
+    honjin = honjin_name(root)
+    body = f"[auto-monitor] honjin [{squad}] {text}\nOnly the user answers permission prompts and questions. Do not approve on their behalf."
     recipients = ["pm"]
     if re.fullmatch(r"[a-z]{3}", squad) and squad != "pmo" and not text.startswith(f"{squad}-lead"):
         recipients.append(f"{squad}-lead")
-    sender = "pmo" if labeled(role_label(kakuyoku, "pmo"), root) else "pm"
+    sender = "pmo" if labeled(role_label(honjin, "pmo"), root) else "pm"
     for to in recipients:
         if to == sender:
             continue
@@ -2559,7 +2559,7 @@ def notify(root, squad, text):
 
 def load_ui():
     """scripts/ui.py, loaded only by the commands that use it: a broken ui.py never stops the others."""
-    spec = importlib.util.spec_from_file_location("ky_report_ui", SCRIPT.parent / "ui.py")
+    spec = importlib.util.spec_from_file_location("hj_report_ui", SCRIPT.parent / "ui.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -2731,7 +2731,7 @@ def cmd_artifact_remove(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="ky.py", description=__doc__)
+    parser = argparse.ArgumentParser(prog="hj.py", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
     def add(name, func, help_text):
@@ -2834,7 +2834,7 @@ def main():
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="show resume plan without starting members (default when --yes is omitted)")
     mode.add_argument("--yes", action="store_true", help="actually start members; without this, show dry-run plan only")
-    p = add("ui", cmd_ui, "serve the Report UI (read-only pages of .kakuyoku/) until Ctrl+C")
+    p = add("ui", cmd_ui, "serve the Report UI (read-only pages of .honjin/) until Ctrl+C")
     p.add_argument("--port", type=int, help="only this port; default: fixed per project, next free if busy")
     help_text = "pm: register files or folders for the user to view in the Report UI"
     p = sub.add_parser("artifact", help=help_text, description=help_text)
@@ -2878,7 +2878,7 @@ def main():
     try:
         args.func(args)
     except Fail as e:
-        print(f"ky: {e}", file=sys.stderr)
+        print(f"hj: {e}", file=sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:
         sys.exit(130)
