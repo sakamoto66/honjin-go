@@ -1735,7 +1735,19 @@ def cmd_resume(args):
     with squad_state(root, args.squad) as state:
         if state.get("status") in FINISHED:
             raise Fail(f"squad {args.squad} is {state['status']}")
-    pane_list = panes_in_workspace(state["workspace"]) if state.get("workspace") else panes()
+    workspace_exists = workspace_exists_for_squad(state)
+    if state.get("workspace") and not workspace_exists and not args.recreate_workspace:
+        raise Fail(
+            f"herdr workspace {state['workspace']} is missing; "
+            "rerun with --recreate-workspace to resume safely"
+        )
+    recreate_workspace = args.recreate_workspace and not workspace_exists
+    if recreate_workspace:
+        # A missing workspace ID may make herdr pane list fail with workspace_not_found.
+        # Treat its pane set as empty until the replacement workspace has been created.
+        pane_list = []
+    else:
+        pane_list = panes_in_workspace(state["workspace"]) if state.get("workspace") else panes()
     rows = []
     for name, member_state in state.get("members", {}).items():
         if not member_state.get("active"):
@@ -1799,7 +1811,7 @@ def cmd_resume(args):
             raise Fail("--retry-prompt is only valid for a pending member whose prompt delivery was already attempted")
 
     # Recreate herdr workspace if requested and missing.
-    if args.recreate_workspace and not workspace_exists_for_squad(state):
+    if recreate_workspace:
         workdir = Path(state.get("workdir") or root)
         workdir.mkdir(parents=True, exist_ok=True)
         ws = herdr("workspace", "create", "--label", f"{state['squad']}: {state.get('mission','')}"[:60],

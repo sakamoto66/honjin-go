@@ -931,7 +931,7 @@ class ReconcileResume(unittest.TestCase):
         if args[:2] == ("pane", "list"):
             return {"panes": self.panes}
         if args[:2] == ("workspace", "list"):
-            return {"workspaces": []}
+            return {"workspaces": [{"workspace_id": "w1"}]}
         if args[:2] == ("pane", "rename"):
             return {}
         return {}
@@ -1218,6 +1218,8 @@ class ReconcileResume(unittest.TestCase):
                 created["workspace"] = True
                 return {"workspace": {"workspace_id": "w2"}}
             if args[:2] == ("pane", "list"):
+                if args[-1] == "w1":
+                    raise hj.Fail("workspace_not_found")
                 return {"panes": pane_list if args[-1] == "w2" else []}
             return {}
 
@@ -1275,7 +1277,7 @@ class ReconcileResume(unittest.TestCase):
 
         self.assertIsNone(error)
         self.assertEqual(spawned, [("abc-lead", "p-new-root")])
-        self.assertIn(("pane", "list", "--workspace", "w1"), calls)
+        self.assertNotIn(("pane", "list", "--workspace", "w1"), calls)
         self.assertIn(("pane", "list", "--workspace", "w2"), calls)
         self.assertNotIn(("pane", "list"), calls)
 
@@ -1316,6 +1318,8 @@ class ReconcileResume(unittest.TestCase):
                 created["workspace"] = True
                 return {"workspace": {"workspace_id": "w2"}}
             if args[:2] == ("pane", "list"):
+                if args[-1] == "w1":
+                    raise hj.Fail("workspace_not_found")
                 return {"panes": [{"pane_id": "p-anchor", "workspace_id": "w2"}]
                         if args[-1] == "w2" else []}
             if args[:2] == ("pane", "split"):
@@ -1332,7 +1336,7 @@ class ReconcileResume(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()):
             hj.main()
 
-        self.assertIn(("pane", "list", "--workspace", "w1"), calls)
+        self.assertNotIn(("pane", "list", "--workspace", "w1"), calls)
         self.assertIn(("pane", "list", "--workspace", "w2"), calls)
         self.assertNotIn(("pane", "list"), calls)
         self.assertIn(("pane", "split", "p-anchor", "--direction", "down", "--no-focus",
@@ -1343,6 +1347,29 @@ class ReconcileResume(unittest.TestCase):
         self.assertNotIn("p-old-pending", self.commands[1])
         worker = hj.load_squad(self.root, "abc")["members"]["abc-wk-impl"]
         self.assertFalse(worker.get("startup_pending", False))
+
+    def test_resume_without_recreation_fails_when_workspace_is_missing(self):
+        self.write_pending_worker()
+        calls = []
+
+        def fake_herdr(*args):
+            calls.append(args)
+            if args[:2] == ("workspace", "list"):
+                return {"workspaces": []}
+            return {}
+
+        with mock.patch.object(hj, "herdr", side_effect=fake_herdr), \
+                mock.patch.object(hj, "spawn", side_effect=AssertionError("must not spawn")), \
+                mock.patch.object(sys, "argv", ["hj.py", "resume", "abc", "--yes"]), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                hj.main()
+
+        self.assertIn(("workspace", "list"), calls)
+        self.assertNotIn(("pane", "list", "--workspace", "w1"), calls)
+        self.assertNotIn(("pane", "list"), calls)
+        self.assertEqual(self.commands, [])
 
     def test_resume_recreated_workspace_fails_without_valid_workspace_pane(self):
         calls, spawned, error, stderr = self.run_recreated_workspace_resume([
