@@ -102,7 +102,7 @@ Linux（WSL2）上の herdr 0.9.5 で使ってきました。macOS では確認�
 [skills CLI](https://github.com/vercel-labs/skills) でグローバルにインストールします:
 
 ```bash
-npx skills add sakamoto66/kakuyoku-skill -g
+npx skills add sakamoto66/kakuyoku -g
 ```
 
 ### 削除

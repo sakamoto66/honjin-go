@@ -102,7 +102,7 @@ It has been used with herdr 0.9.5 on Linux (WSL2). It has not been verified on m
 Install the skill globally with the [skills CLI](https://github.com/vercel-labs/skills):
 
 ```bash
-npx skills add sakamoto66/kakuyoku-skill -g
+npx skills add sakamoto66/kakuyoku -g
 ```
 
 ### Uninstall
