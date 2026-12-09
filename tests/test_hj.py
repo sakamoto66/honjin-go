@@ -1371,6 +1371,37 @@ class ReconcileResume(unittest.TestCase):
         self.assertNotIn(("pane", "list"), calls)
         self.assertEqual(self.commands, [])
 
+    def test_recreate_missing_workspace_blocks_ambiguous_prompt_without_side_effects(self):
+        self.write_pending_worker(phase="prompt", prompt_attempted=True)
+        calls = []
+
+        def fake_herdr(*args):
+            calls.append(args)
+            if args[:2] == ("workspace", "list"):
+                return {"workspaces": []}
+            raise AssertionError(f"unexpected herdr call: {args}")
+
+        spawn = mock.Mock(side_effect=AssertionError("must not spawn"))
+        with mock.patch.object(hj, "herdr", side_effect=fake_herdr), \
+                mock.patch.object(hj, "spawn", spawn), \
+                mock.patch.object(sys, "argv", [
+                    "hj.py", "resume", "abc", "--yes", "--recreate-workspace",
+                ]), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                hj.main()
+
+        self.assertEqual(calls, [("workspace", "list")])
+        spawn.assert_not_called()
+        self.assertEqual(self.commands, [])
+        before = {
+            "startup_pending": True,
+            "startup_phase": "prompt",
+            "startup_prompt_attempted": True,
+        }
+        worker = hj.load_squad(self.root, "abc")["members"]["abc-wk-impl"]
+        self.assertEqual({key: worker.get(key) for key in before}, before)
+
     def test_resume_recreated_workspace_fails_without_valid_workspace_pane(self):
         calls, spawned, error, stderr = self.run_recreated_workspace_resume([
             {}, {"pane_id": "  "}, {"pane_id": "p-foreign", "workspace_id": "w-other"},

@@ -1743,6 +1743,19 @@ def cmd_resume(args):
         )
     recreate_workspace = args.recreate_workspace and not workspace_exists
     if recreate_workspace:
+        ambiguous_members = sorted(
+            name for name, member_state in state.get("members", {}).items()
+            if isinstance(member_state, dict)
+            and member_state.get("active")
+            and member_state.get("startup_phase") == "prompt"
+            and member_state.get("startup_prompt_attempted")
+        )
+        if ambiguous_members:
+            raise Fail(
+                "cannot recreate workspace while prompt delivery is ambiguous for active "
+                f"member(s): {', '.join(ambiguous_members)}"
+            )
+    if recreate_workspace:
         # A missing workspace ID may make herdr pane list fail with workspace_not_found.
         # Treat its pane set as empty until the replacement workspace has been created.
         pane_list = []
