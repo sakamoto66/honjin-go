@@ -875,17 +875,32 @@ def worktree_path(root, rel):
     return WT_HOME / f"{root.name}-{honjin_name(root)[-4:]}" / rel
 
 
-def make_worktree(root, rel, branch, base):
+def make_worktree(root, rel, branch, base, new=False):
+    """Add the worktree, reusing the branch if it exists unless new is set.
+
+    A branch created here gets no upstream (--no-track), so a bare `git push`
+    cannot go to the branch it started from (e.g. origin/main).
+    """
     path = worktree_path(root, rel)
     if path.exists():
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
     exists = git(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], root, check=False)
-    if exists.returncode == 0:
+    if exists.returncode == 0 and not new:
         git(["worktree", "add", path, branch], root)
     else:
-        git(["worktree", "add", "-b", branch, path, base], root)
+        git(["worktree", "add", "--no-track", "-b", branch, path, base], root)
     return path
+
+
+def remove_new_worktree(root, path, branch):
+    """Undo make_worktree(new=True): remove the worktree and the branch it just created."""
+    for args in (["worktree", "remove", "--force", str(path)], ["branch", "-D", branch]):
+        result = git(args, root, check=False)
+        if result.returncode != 0:
+            print(f"warning: git {' '.join(args)} failed: {result.stderr.strip()}", file=sys.stderr)
+    with contextlib.suppress(OSError):
+        Path(path).parent.rmdir()
 
 
 def default_branch_names(root):
@@ -906,17 +921,26 @@ def check_new_branch(root, squad, branch):
     checked = git(["check-ref-format", "--branch", branch], root, check=False)
     if checked.returncode != 0 or checked.stdout.strip() != branch:
         raise Fail(f"{branch!r} is not a valid branch name")
-    # Worker branches are hj/<squad>/<role>; a squad branch must not take their place.
-    if branch in ("hj", f"hj/{squad}") or branch.startswith(f"hj/{squad}/"):
-        raise Fail(f"{branch!r} collides with the worker branches hj/{squad}/<role>")
+    # hj/... is reserved for the default names hj/<squad>/main and hj/<squad>/<role>.
+    if branch == "hj" or branch.startswith("hj/"):
+        raise Fail(f"{branch!r} is reserved: names hj and hj/... are for branches hj names itself")
     if branch in default_branch_names(root):
         raise Fail(f"{branch!r} is the default branch name; choose a new branch name")
-    if git(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], root, check=False).returncode == 0:
-        raise Fail(f"branch {branch!r} already exists locally; choose a new branch name")
-    for remote in git(["remote"], root).stdout.split():
-        ref = f"refs/remotes/{remote}/{branch}"
-        if git(["rev-parse", "--verify", "--quiet", ref], root, check=False).returncode == 0:
-            raise Fail(f"branch {branch!r} already exists on remote {remote!r}; choose a new branch name")
+    parts = branch.split("/")
+    parents = ["/".join(parts[:i]) for i in range(1, len(parts))]
+    places = [("refs/heads/", "locally")] + [
+        (f"refs/remotes/{remote}/", f"on remote {remote!r}") for remote in git(["remote"], root).stdout.split()
+    ]
+    for prefix, where in places:
+        if git(["rev-parse", "--verify", "--quiet", prefix + branch], root, check=False).returncode == 0:
+            raise Fail(f"branch {branch!r} already exists {where}; choose a new branch name")
+        # A ref cannot be both a branch and a folder of branches (feature vs feature/x).
+        for parent in parents:
+            if git(["rev-parse", "--verify", "--quiet", prefix + parent], root, check=False).returncode == 0:
+                raise Fail(f"{branch!r} conflicts with the existing branch {parent!r} {where}")
+        child = git(["for-each-ref", "--count=1", "--format=%(refname)", f"{prefix}{branch}/"], root).stdout.strip()
+        if child:
+            raise Fail(f"{branch!r} conflicts with the existing branch {child[len(prefix):]!r} {where}")
 
 
 def make_local_only(root, branch):
@@ -973,27 +997,41 @@ def cmd_squad_create(args):
                 check_new_branch(root, s, args.branch)
                 if worktree_path(root, f"{s}/main").exists():
                     raise Fail(f"{worktree_path(root, f'{s}/main')} already exists; remove it or choose another squad name")
+            # A --branch branch is new; undo it if creating the squad fails afterwards.
+            created = None
             if is_git(root) and not args.no_worktree:
                 branch = args.branch if args.branch is not None else f"hj/{s}/main"
                 base = args.base if args.base is not None else squad_branch_base(root)
-                state["workdir"] = str(make_worktree(root, f"{s}/main", branch, base))
+                path = make_worktree(root, f"{s}/main", branch, base, new=args.branch is not None)
+                if args.branch is not None:
+                    created = (path, branch)
+                state["workdir"] = str(path)
                 state["branch"] = branch
             workdir = Path(state["workdir"])
-            ws = herdr("workspace", "create", "--label", f"{s}: {args.mission}"[:60], "--cwd", str(workdir),
-                       "--no-focus")
-            state["workspace"] = ws["workspace"]["workspace_id"]
-            root_pane = ws["root_pane"]["pane_id"]
-            composed = f"squad={s}\n{task}"
-            task_file = persist_task(root, s, name, composed, args.task_file)
-            state["task_file"] = task_file
-            member_state = member(agent_type, workdir, model, root, task_file, state["branch"])
-            if agent_type == "antigravity":
-                member_state.update({
-                    "startup_pending": True, "startup_phase": "pane",
-                    "startup_prompt_attempted": False,
-                })
-            state["members"][name] = member_state
-            save_squad(root, state)
+            try:
+                ws = herdr("workspace", "create", "--label", f"{s}: {args.mission}"[:60], "--cwd", str(workdir),
+                           "--no-focus")
+                state["workspace"] = ws["workspace"]["workspace_id"]
+                root_pane = ws["root_pane"]["pane_id"]
+                composed = f"squad={s}\n{task}"
+                task_file = persist_task(root, s, name, composed, args.task_file)
+                state["task_file"] = task_file
+                member_state = member(agent_type, workdir, model, root, task_file, state["branch"])
+                if agent_type == "antigravity":
+                    member_state.update({
+                        "startup_pending": True, "startup_phase": "pane",
+                        "startup_prompt_attempted": False,
+                    })
+                state["members"][name] = member_state
+                save_squad(root, state)
+            except BaseException:
+                if state.get("workspace"):
+                    with contextlib.suppress(Exception):
+                        herdr("workspace", "close", state["workspace"])
+                squad_path(root, s).unlink(missing_ok=True)
+                if created:
+                    remove_new_worktree(root, *created)
+                raise
         try:
             callback = (
                 lambda phase, pane_id, attempted: update_startup_state(
@@ -1017,8 +1055,12 @@ def cmd_squad_create(args):
             raise
         except Exception:
             with squad_lock(root, s):
-                herdr("workspace", "close", state["workspace"])
-                squad_path(root, s).unlink(missing_ok=True)
+                try:
+                    herdr("workspace", "close", state["workspace"])
+                finally:
+                    squad_path(root, s).unlink(missing_ok=True)
+                    if created:
+                        remove_new_worktree(root, *created)
             raise
         lead = labeled(label, root)
         if not lead:
@@ -2822,8 +2864,9 @@ def main():
     p.add_argument(
         "--branch",
         help="name of the squad branch, pushed and used for the PR (default: hj/<squad>/main). "
-             "Must be a valid, new branch name: not existing locally or as a remote-tracking branch, "
-             "and not the default branch",
+             "Refused: invalid names, hj and hj/... (reserved), the default branch, names that exist "
+             "or clash with a local or remote-tracking branch, a leftover <squad>/main worktree, "
+             "and use with --no-worktree",
     )
     p.add_argument("--no-worktree", action="store_true", help="mission that changes no code (not with --branch)")
     launch_options(p)
