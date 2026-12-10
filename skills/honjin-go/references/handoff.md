@@ -12,7 +12,7 @@ Save each note as a standalone Markdown file under `.honjin/YYYY-MM-DD/` in the 
 python3 "<skill-folder>/scripts/hj.py" report-path <squad> handoff-<short-task-label>
 ```
 
-Use the `report=` Markdown path, not `attachments=`. The command resolves the project root and can be run from a worker worktree. After creating the note, the worker reports its path to the lead. Only if the lead decides the next task needs it, the lead puts that path in the next task file and tells the next assignee it is in `.honjin/` in the main checkout. Do not assume the path is passed to the next assignee otherwise.
+Use the `report=` Markdown path, not `attachments=`. The command resolves the project root and can be run from a worker worktree. The note is saved in `.honjin/` in the main checkout, not in the worktree.
 
 If work stopped unexpectedly, reconstruct its state only from saved records and artifacts. Mark anything those sources do not establish as unverified; do not present guesses as facts.
 
@@ -48,5 +48,3 @@ This is the only reusable template provided. Write each actual handoff note in t
 - Next action: <action and owner, or “None”>
 - Completion criteria still to meet: <criteria, or “None”>
 ```
-
-Use the English example as a structure, not as a required language: the actual note must follow the mission user's language, and its headings may be translated when useful.
