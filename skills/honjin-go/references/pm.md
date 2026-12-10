@@ -39,10 +39,20 @@ User contact. Decides and executes squad create/continue/close. Does not impleme
 ```bash
 hj squad-create abc --mission "Improve the sign-in screen" \
   --goal "… (how to verify)" --goal "…" --task-file <path> \
-  [--base <start point>] [--no-worktree] [--type claude-code|antigravity|opencode|<herdr kind>] [--model <id>]
+  [--branch <name>] [--base <start point>] [--no-worktree] [--type claude-code|antigravity|opencode|<herdr kind>] [--model <id>]
 ```
+In a git repository, always name the squad branch with `--branch` (see below). Without it, the branch is `hj/<squad>/main`.
 Without `--base`, the new squad branch starts from the current branch's upstream when configured, otherwise the current local branch; detached HEAD falls back to `HEAD`. An explicit `--base` takes precedence.
 Use `--no-worktree` for no-code missions. Pick lead model by difficulty; omit `--model` for OpenCode.
+
+### Squad branch name
+
+The squad branch is the one branch that is pushed and opened as a PR, under the same name on GitHub. Name it to fit the project's branch protection / naming rules.
+
+1. Look for the project's convention: `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, files under `.github/` (PR templates etc.), development guides under `docs/`. Existing remote branches (`git branch -r`) are a hint only.
+2. If there is a convention, follow it. If it needs something you do not know (e.g. an issue number), ask the user.
+3. If there is none, use `<type>/<short-description>`: type is `feature`, `fix`, `docs`, `refactor`, `chore`, etc.; the description is lowercase English kebab-case (e.g. `feature/sign-in-form`).
+4. `hj` refuses an invalid name, an existing local or remote branch, and the default branch. Pick another name.
 
 ## Run
 

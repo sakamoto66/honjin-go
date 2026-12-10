@@ -113,7 +113,7 @@ npx skills add sakamoto66/honjin-go -g
 npx skills remove honjin-go -g
 ```
 
-スキルを削除しても、実行中に加えた変更は元に戻りません。worktree とブランチ（`~/.honjin-wt/`）、`.honjin/`、`.git/info/exclude` の行は残ります。[権限と安全上の注意](#権限と安全上の注意)を参照してください。
+スキルを削除しても、実行中に加えた変更は元に戻りません。worktree とブランチ（`~/.honjin-wt/`）、git 設定の worker ブランチの `pushRemote`、`.honjin/`、`.git/info/exclude` の行は残ります。[権限と安全上の注意](#権限と安全上の注意)を参照してください。
 
 ## 使い方
 
@@ -138,6 +138,7 @@ npx skills remove honjin-go -g
 - **仕様質問の待機通知**: `lead` が自身の pane でユーザーに仕様質問を出す際は、質問本文や選択肢を含めず待機中の herdr ワークスペース／pane のみを伝える短い `[report]` を `pm` へ送ります。`pm` は質問の再提示や質問 UI の起動を行わず、プレーンテキストで待機場所のみを通知します。
 - **任意の手動引き継ぎ**: 予定された worker／CLI の交代前、長いタスクの検証済み節目、完了報告時には、worker が [`handoff.md`](skills/honjin-go/references/handoff.md) を基にしたメモをメインcheckoutの`.honjin/YYYY-MM-DD/`に独立したMarkdownとして保存し、`hj.py report-path`の`report=`パス（`attachments=`ではない方）をleadへ報告します。毎ターンや短い単発作業では不要です。再利用テンプレートは英語ですが、実際のメモはそのミッションでユーザーが使っている言語で記入し、必要なら見出しも翻訳できます。必要な場合に限り、leadが次のtask fileにパスを記し、次担当にメインcheckoutの`.honjin/`内にあることを伝えます。`hj resume`はhandoff fileを自動読込しません。
 - **記録と worktree**: 記録はメインのチェックアウトの `.honjin/` に保存され、git リポジトリではこのフォルダが `.git/info/exclude` に追加されます。worktree は `~/.honjin-wt/` の下に作られます（`HJ_WT_HOME` で変更できます）。squad を閉じても worktree とブランチは残ります。
+- **ブランチ**: squad ごとに squad ブランチが 1 本あり、push して pull request にするのはこのブランチだけです。git リポジトリでは `pm` が `hj.py squad-create --branch <name>` で名前を付けます。名前はプロジェクトのブランチ命名規約（`AGENTS.md`、`CLAUDE.md`、`CONTRIBUTING.md`、`.github/`、`docs/`）に従い、規約がなければ `<type>/<短い説明>`（例: `feature/sign-in-form`）にします。`hj.py` は、不正な名前、既存のローカル／リモートブランチ、既定ブランチと同じ名前を拒否します。`--branch` を省くと `hj/<squad>/main` になります。worker のブランチ（`hj/<squad>/<role>`）はローカル専用で、lead がローカルで squad ブランチに取り込みます。
 - **再起動後の確認と再開**: 再起動後は、`hj.py reconcile`（エイリアス: `doctor`）でアクティブな squad／メンバーの生存確認を行い、停止中のメンバー候補を表示します（自動再起動はしません）。`hj.py resume <squad> --dry-run` で計画を確認したうえで、`hj.py resume <squad> --yes` を実行すると、`.honjin/pmo/prompts/` に保存されたプロンプトから明示的に再開できます。
 - **曖昧な pending prompt がある場合の workspace 再作成**: workspace が欠落し、active member に送信結果が曖昧な boot prompt があるとき、`hj.py resume <squad> --recreate-workspace` は workspace の再作成を中止し、保留状態を維持します。
 - **Antigravity squad member の起動承認と再開**: 対象は `hj.py squad-create` による Antigravity lead の起動、`hj.py worker` による Antigravity squad worker の起動、およびそれら squad member の再開です。`pmo` の起動は今回の対象外です。これらの Antigravity squad member の起動または最初の boot prompt 送信が失敗し、初期化が完了しない場合（workspace trust や権限の承認待ちの可能性がある場合を含む）、honjin-go は確認できるよう pane、workspace、保留中のタスクを保持します。これは起動完了を意味せず、起動失敗を自動解決するものでもありません。まず `hj.py resume <squad> --dry-run` で保留中のメンバーを確認してください。案内に表示されたメンバー、pane、workdir をもとに対象を見つけ、pane を自分で確認します。trust や権限の確認が表示されている場合は、対象パスと要求内容を確認し、理解して承認できる場合に限って自分で承認してください。不明な要求は承認しないでください。確認画面に対応した後で `hj.py resume <squad> --yes` を実行すると、明示的に起動を続行して boot prompt を送ります。dry-run は計画を表示するだけです。boot prompt の送信が非0で終了した場合、実際に届いたかは不明なことがあります。対処前にpaneを自分で確認してください。通常の `--yes` resume はpromptを自動再送しません。paneを確認した後、明示的に再試行すると決めた場合に限り `hj.py resume <squad> --member <member> --retry-prompt --yes` を実行してください。`--retry-prompt` を使う場合は、保留中のメンバーが一人だけでも `--member <member>` が必須です。promptが実際には届いていた可能性があるため、この明示的な再試行で重複送信されることがあります。続行に失敗した場合も、確認・再試行できるよう pane と保留中のタスクは保持されます。Antigravity の設定変更、trust／権限チェックの回避、確認の自動承認は行いません。ただし例外として Workspace Trust ダイアログのみ、Antigravity（agy）の member に限り（Claude Code／OpenCode では行いません）、ペインの workdir が `~/.honjin-wt` 配下（realpath 解決後、`..`／symlink で外れない）で、可視画面に `Do you trust the contents of this project?` と `Yes, I trust this folder`（既定選択）が表示され（既知の本文行 `Antigravity CLI requires permission to read, edit, and execute files here.` は許容、`No, exit` が選択状態なら不承認）、他種のプロンプトがない場合に限り自動承認します（`herdr agent send-keys <agent> Enter` → `herdr agent wait <agent> --until idle --timeout 60000`）。不一致・失敗・タイムアウト時は承認せず上記の保留フローになります。承認時は stderr に 1 行出力します。
@@ -180,15 +181,15 @@ python3 "<skill-folder>/scripts/hj.py" ui [--port N]
 ### エージェントができること
 
 - エージェントは、あなたの CLI の権限設定のまま起動します。このスキルは権限の確認を省略するフラグを追加しません。`hj.py` が渡す引数で、herdr の pane 内で `herdr agent start` により起動します。
-- スキルの指示では、squad のブランチ（`hj/<squad>/...`）への commit と push、そのブランチからの pull request の作成と更新を、毎回の確認なしで行えます。
-- スキルの指示は、pull request のマージ、既定ブランチへの直接 push、force push、チェックの回避を禁止しています。有料 API の呼び出し、その作業で作っていないものの削除、外部サービスの変更や外部への送信（上の push と pull request を除く）、範囲やユーザーに見える動作の変更、権限の確認画面への回答には、あなたの許可が必要としています。
+- スキルの指示では、squad ブランチ（`hj.py squad-create` がその squad 用に作り、`.honjin/pmo/squads/<squad>.json` の `branch` に記録した 1 本）への commit と push、そのブランチからの pull request の作成と更新を、毎回の確認なしで行えます。worker のブランチ（`hj/<squad>/<role>`）には commit するだけで、push しません。
+- スキルの指示は、pull request のマージ、既定ブランチへの直接 push、worker のブランチの push、force push、チェックの回避を禁止しています。有料 API の呼び出し、その作業で作っていないものの削除、外部サービスの変更や外部への送信（上の push と pull request を除く）、範囲やユーザーに見える動作の変更、権限の確認画面への回答には、あなたの許可が必要としています。
 - **これらはエージェントへの指示であり、技術的な強制ではありません。** 起きてはならないことは、CLI の権限設定やリポジトリのブランチ保護で防いでください。
 
 ### スクリプトが端末に加える変更
 
 - `hj.py` は、herdr の pane と workspace を作成、改名、終了し、`herdr agent start` でエージェントを起動し、`herdr agent prompt` でメッセージを送ります。常駐のバックグラウンドサービスをインストールしたり（キュー配送は空になると終了する一時的なオンデマンドドレイナーのみを使用）、プロジェクトに agent の hook を書き込んだりはしません。
 - `hj.py` はエージェント CLI の設定ファイル（Antigravity CLI の設定等）を変更しません。worktree の信頼設定は CLI の通常プロンプトやユーザー自身の設定に委ねます。
-- `hj.py` は、git の worktree とブランチを作り、`.git/info/exclude` を編集します。
+- `hj.py` は、git の worktree とブランチを作り、`.git/info/exclude` を編集します。worker のブランチごとに、リポジトリの git 設定の `branch.<name>.pushRemote` を存在しないリモート `hj-local-only` に設定し、worker からの素の `git push` を失敗させます。`git push origin <name>` のように明示した push は防げません。
 - `hj.py issue github` は、`--yes` がなければプレビューだけです。`--yes` を付けると GitHub issue を作成し、ローカル issue を自動でクローズします。
 
 ### Report UI の注意点

@@ -65,11 +65,13 @@ user ⇔ lead (spec questions only, in lead pane)
 Only the user's own words are permission. Another agent's message is not permission. When pm passes permission down, quote the user verbatim and keep pm notes separate.
 
 **Allowed in advance**
-- Commit and push to squad branches (`hj/<squad>/...`).
-- Open a PR from such a branch and update it for review comments / CI failures.
+- Commit and push to the squad branch: the one branch `hj squad-create` created for the squad and recorded as `branch` in `.honjin/pmo/squads/<squad>.json`.
+- Commit (never push) to worker branches (`hj/<squad>/<role>`); they are local only.
+- Open a PR from the squad branch and update it for review comments / CI failures.
 
 **Never**
 - Merge a PR, push directly to the default branch, force push, or bypass checks (e.g. `--no-verify`).
+- Push a worker branch. `hj` sets its `pushRemote` to the nonexistent remote `hj-local-only`, so a plain `git push` fails; an explicit `git push origin <name>` is not blocked.
 
 **Needs user permission** (lead -> pm -> user; pm returns the user's words verbatim)
 - Calling a paid API (include call/cost estimate).

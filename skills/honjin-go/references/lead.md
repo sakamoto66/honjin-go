@@ -31,7 +31,7 @@ hj worker <squad> <role> --task-file <path> [--worktree] [--type claude-code|ant
 hj release <squad> <role>
 ```
 
-- Give `--worktree` to code-changing workers (branch `hj/<squad>/<role>`). Investigation/review do not get one.
+- Give `--worktree` to code-changing workers. Its branch `hj/<squad>/<role>` is local only: workers commit there and never push it. Investigation/review do not get one.
 - `hj worker` claims the exact role once; duplicate or project-root-mismatched panes are rejected.
 - Request file must include: purpose; scope/out of scope; completion check; granted permissions/prohibitions; cooperating workers; dependency setup.
 - Pick model by difficulty. Omit `--model` for OpenCode.
@@ -44,7 +44,7 @@ Workers may send an optional handoff note before a planned worker or CLI transit
 
 ## Integration
 
-- Merge worker branches into your working directory (`hj/<squad>/main`). Workers commit before reporting.
+- Merge worker branches locally into your working directory, which is on the squad branch (`branch` in `hj state <squad>`). Workers commit before reporting. Never push worker branches.
 - On merge conflict, have the responsible worker fix it.
 
 ## Review
@@ -58,7 +58,7 @@ Workers may send an optional handoff note before a planned worker or CLI transit
 
 1. Verify each goal by executing its verification method. Mark only satisfied goals: `hj state <squad> --goal-done <n>`. Worker "done" is not evidence.
 2. Pass project checks (lint/tests/etc.).
-3. If code changed, push `hj/<squad>/main` and open PR (within allowed permissions). Check CI. **Do not merge.**
+3. If code changed, push the squad branch (`branch` in `hj state <squad>`) and open a PR from it (within allowed permissions). Check CI. **Do not merge.**
    - Use `HJ-N` (not `#N`) in PR title/body/comments and commits.
    - If PR addresses an issue (or adds fix to existing PR), send pmo `[report]` with `HJ-N` and PR URL. Omit unfixed/partially fixed issues.
    - If PR is closed without merge, tell pmo.
