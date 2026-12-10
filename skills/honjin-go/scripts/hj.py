@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""honjin operations: herdr layout and messages, squad state, dashboard.
+"""honjin-go operations: herdr layout and messages, squad state, dashboard.
 
 Run `hj.py <command> -h` for options. Needs herdr, git and python 3.9+; `init` checks them.
 """
@@ -85,7 +85,7 @@ MIN_PYTHON = (3, 9)
 
 
 def check_requirements():
-    """(missing, warnings): what stops honjin from running, and what only limits some of its work."""
+    """(missing, warnings): what stops honjin-go from running, and what only limits some of its work."""
     missing, warnings = [], []
     if sys.version_info < MIN_PYTHON:
         missing.append("python %d.%d or later is required" % MIN_PYTHON)
@@ -465,7 +465,7 @@ def launch_type(requested):
         return agent_type
     valid = re.fullmatch(r"[a-z0-9][a-z0-9-]*", agent_type)
     if valid and agent_type in herdr_kind_list():
-        print(f"warning: {agent_type} is not verified with honjin", file=sys.stderr)
+        print(f"warning: {agent_type} is not verified with honjin-go", file=sys.stderr)
         return agent_type
     raise Fail(
         f"herdr has no agent kind that can start {agent_type!r}. Nothing was started.\n"
@@ -613,7 +613,7 @@ def approve_workspace_trust(agent_name, workdir):
             return False
     except Exception:
         return False
-    sys.stderr.write(f"honjin: auto-approved Workspace Trust for {agent_name} (workdir under WT_HOME)\n")
+    sys.stderr.write(f"honjin-go: auto-approved Workspace Trust for {agent_name} (workdir under WT_HOME)\n")
     return True
 
 
@@ -703,7 +703,7 @@ def boot_prompt(root, name, role, task):
     )
     return (
         f"Read {skill} and {procedure}, "
-        f"then act as {name} of honjin.\n"
+        f"then act as {name} of honjin-go.\n"
         "Write messages and reports in the user's language.\n"
         f"honjin={honjin_name(root)} root={root} hj={script}\n"
         f"{task}"
@@ -2094,7 +2094,7 @@ def fold_url(line, width):
 
 def render(rows, alerts, stalled, width, issues=(), ui_line=""):
     width = max(width, 8)  # wrap() needs room for the indent and one wide character
-    top = [clip(f"honjin dashboard {now()}", width), *(fold_url(ui_line, width) if ui_line else [])]
+    top = [clip(f"honjin-go dashboard {now()}", width), *(fold_url(ui_line, width) if ui_line else [])]
     lines = legend(width)
     labels = {"blocked": "stopped at a permission or question prompt", "gone": "pane is missing"}
     if alerts or stalled:
@@ -2132,7 +2132,7 @@ def sender_name(root):
     label = pane.get("label") or ""
     prefix = f"{honjin_name(root)}:"
     if not label.startswith(prefix):
-        raise Fail(f"this pane is not labeled as a honjin member ({label or 'no label'})")
+        raise Fail(f"this pane is not labeled as a honjin-go member ({label or 'no label'})")
     return label[len(prefix):]
 
 
@@ -2540,10 +2540,10 @@ def cmd_queue_drain(args):
 
 def notify(root, squad, text):
     """Tell the user and prompt pm / the lead; an idle agent only reacts to a message."""
-    run(["herdr", "notification", "show", f"honjin [{squad}]", "--body", text,
+    run(["herdr", "notification", "show", f"honjin-go [{squad}]", "--body", text,
          "--sound", "request"], check=False)
     honjin = honjin_name(root)
-    body = f"[auto-monitor] honjin [{squad}] {text}\nOnly the user answers permission prompts and questions. Do not approve on their behalf."
+    body = f"[auto-monitor] honjin-go [{squad}] {text}\nOnly the user answers permission prompts and questions. Do not approve on their behalf."
     recipients = ["pm"]
     if re.fullmatch(r"[a-z]{3}", squad) and squad != "pmo" and not text.startswith(f"{squad}-lead"):
         recipients.append(f"{squad}-lead")

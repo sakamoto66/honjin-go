@@ -1,4 +1,4 @@
-"""honjin Report UI: a read-only local web server for .honjin/ and registered artifacts.
+"""honjin-go Report UI: a read-only local web server for .honjin/ and registered artifacts.
 
 Python standard library only (3.9+). hj.py loads this file lazily for `ui`, `artifact` and
 `dashboard --watch`, so a problem here never stops the other commands.
@@ -391,7 +391,7 @@ def page(project, title, body, scripts=()):
 <link rel="stylesheet" href="/_ui/style.css">
 {tags}</head>
 <body{content_lang(project, body)}>
-<header><a class="home" href="/">{esc(project)}</a><span class="sub">honjin Report UI</span></header>
+<header><a class="home" href="/">{esc(project)}</a><span class="sub">honjin-go Report UI</span></header>
 <main>
 {body}
 </main>

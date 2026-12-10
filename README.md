@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/honjin-icon.png" alt="honjin icon" width="220">
+  <img src="assets/honjin-icon.png" alt="honjin-go icon" width="220">
 </p>
 
-<h1 align="center">honjin</h1>
+<h1 align="center">honjin-go</h1>
 
 <p align="center">
   Delegate multiple development tasks in parallel to a team of AI coding agents—so you can focus on spec decisions.<br>
@@ -45,7 +45,7 @@
 ## How It Works in Practice
 
 <p align="center">
-  <img src="assets/honjin-workflow.png" alt="honjin parallel development workflow illustration" width="760">
+  <img src="assets/honjin-workflow.png" alt="honjin-go parallel development workflow illustration" width="760">
 </p>
 
 For example, when you tell `pm` *"Fix these 3 GitHub issues in parallel and open a PR for each,"* the workflow runs in five steps:
@@ -58,7 +58,7 @@ For example, when you tell `pm` *"Fix these 3 GitHub issues in parallel and open
 
 ## Overview
 
-`honjin` is an agent skill that runs your requests with coding agents organized under a `honjin`: a `pm`, a `pmo` and any number of squads, each with a lead and workers. It places the agents in [herdr](https://github.com/herdrdev/herdr) panes and delivers their messages with [`herdr agent prompt`](https://herdr.dev/docs/agent-automation), so the same mechanism works with Claude Code, Antigravity (`agy`) and OpenCode in any project.
+`honjin-go` is an agent skill that runs your requests with coding agents organized under a `honjin`: a `pm`, a `pmo` and any number of squads, each with a lead and workers. It places the agents in [herdr](https://github.com/herdrdev/herdr) panes and delivers their messages with [`herdr agent prompt`](https://herdr.dev/docs/agent-automation), so the same mechanism works with Claude Code, Antigravity (`agy`) and OpenCode in any project.
 
 You talk to `pm`. `pm` creates a squad for each mission, with goals that can be verified; in a git repository a squad works in its own worktree. The squad's lead writes the spec, starts workers, reviews, checks the goals, and opens a pull request when code changed. You merge it.
 
@@ -102,7 +102,7 @@ It has been used with herdr 0.9.5 on Linux (WSL2). It has not been verified on m
 Install the skill globally with the [skills CLI](https://github.com/vercel-labs/skills):
 
 ```bash
-npx skills add sakamoto66/honjin-skill -g
+npx skills add sakamoto66/honjin-go -g
 ```
 
 ### Uninstall
@@ -110,7 +110,7 @@ npx skills add sakamoto66/honjin-skill -g
 To remove the skill:
 
 ```bash
-npx skills remove honjin -g
+npx skills remove honjin-go -g
 ```
 
 Removing the skill does not undo what it did while running. The worktrees and branches (`~/.honjin-wt/`), `.honjin/` and its line in `.git/info/exclude` remain; see [Permissions and safety](#permissions-and-safety).
@@ -118,14 +118,14 @@ Removing the skill does not undo what it did while running. The worktrees and br
 ## Usage
 
 1. Open a herdr pane in your project and start `claude`, `agy` or `opencode`.
-2. Ask it to act as pm, for example `Act as pm with honjin` (in Claude Code, `/honjin pm` also works).
+2. Ask it to act as pm, for example `Act as pm with honjin-go` (in Claude Code, `/honjin-go pm` also works).
 3. `pm` places `pmo` and a dashboard.
 4. Tell `pm` what you want. For work that changes things or takes long, it creates a squad, which gets its own herdr workspace.
 5. Answer spec questions in the lead's pane when `pm` tells you one is waiting. Answer permission prompts yourself, in the pane where they appear.
 6. Review the result and the pull request, and merge it yourself.
 
 <p align="center">
-  <img src="assets/honjin-cli.png" alt="herdr panes after starting honjin (pm, pmo, and dashboard)" width="760">
+  <img src="assets/honjin-cli.png" alt="herdr panes after starting honjin-go (pm, pmo, and dashboard)" width="760">
 </p>
 
 ### Operational Details
@@ -136,11 +136,11 @@ Removing the skill does not undo what it did while running. The worktrees and br
   - **Fast path & queued delivery**: If the recipient has no queued messages, is not `blocked`, and its pane is not `focused` (delivery proceeds during `working`), `hj.py send` delivers immediately via `herdr agent prompt`. When the recipient is `blocked`, its pane is `focused` (checked via visible output stability for ~4 seconds so user typing is not interrupted), or earlier messages are pending, it queues the message under `.honjin/pmo/queue/` and starts a single on-demand drainer (`hj.py queue drain`, exiting once empty; `hj.py dashboard --watch` also triggers delivery) in per-recipient FIFO order.
   - **Timeouts & queue management**: Messages exceeding the default 30-minute timeout (`--timeout SECONDS`) or targeting a missing pane move to `.honjin/pmo/queue/failed/` and raise alerts in `hj.py dashboard` (`Needs attention`) and `hj.py queue list`. Use `hj.py send --no-queue` to bypass the queue, `hj.py queue list` to inspect queued/failed messages, `hj.py queue flush` to attempt immediate delivery, and `hj.py queue cancel <id>` to cancel a queued entry.
 - **Spec-question wait notifications**: When `lead` asks you a spec question in its own pane, `lead` sends `pm` a short wait-only `[report]` identifying only the herdr workspace/pane (without the question body or options). `pm` notifies you in plain text only, without re-presenting the question/options or opening an interactive question UI.
-- **Optional manual handoff**: Before a planned worker or CLI transition, at a verified milestone in a long task, or with a completion report, a worker may save a note based on [`handoff.md`](skills/honjin/references/handoff.md) as a standalone Markdown file in the main checkout's `.honjin/YYYY-MM-DD/`, using the `report=` path from `hj.py report-path` (not `attachments=`). The reusable template is in English; write the actual note in the language the user is using for the mission and translate headings if needed. The worker reports the path to the lead; only if needed, the lead includes it in the next task file and tells the next assignee where it is. `hj resume` does not automatically load handoff files.
+- **Optional manual handoff**: Before a planned worker or CLI transition, at a verified milestone in a long task, or with a completion report, a worker may save a note based on [`handoff.md`](skills/honjin-go/references/handoff.md) as a standalone Markdown file in the main checkout's `.honjin/YYYY-MM-DD/`, using the `report=` path from `hj.py report-path` (not `attachments=`). The reusable template is in English; write the actual note in the language the user is using for the mission and translate headings if needed. The worker reports the path to the lead; only if needed, the lead includes it in the next task file and tells the next assignee where it is. `hj resume` does not automatically load handoff files.
 - **Records and worktrees**: Records are kept in `.honjin/` of the main checkout; in a git repository the folder is added to `.git/info/exclude`. Worktrees are created under `~/.honjin-wt/` (set `HJ_WT_HOME` to change it). Worktrees and branches remain after a squad is closed.
 - **Post-restart check and recovery**: After a restart, `hj.py reconcile` (alias: `doctor`) checks active squad/member liveness and lists dead members without auto-restarting them. Review the plan with `hj.py resume <squad> --dry-run`, then run `hj.py resume <squad> --yes` to explicitly restart them from saved prompts under `.honjin/pmo/prompts/`.
 - **Ambiguous pending prompt during workspace recreation**: If the herdr workspace is missing and an active member has an ambiguously delivered boot prompt, `hj.py resume <squad> --recreate-workspace` stops without recreating the workspace and preserves the pending state.
-- **Antigravity squad-member startup approval and recovery**: This applies when `hj.py squad-create` starts an Antigravity lead or `hj.py worker` starts an Antigravity squad worker, and to resuming those squad members; it does not apply to starting `pmo`. If starting one of these Antigravity squad members or delivering its initial boot prompt fails before initialization completes (including when it may be waiting for workspace trust or permission approval), honjin keeps its pane, workspace and pending task for inspection. This is not a successful initialization, and a startup failure is not automatically fixed. First run `hj.py resume <squad> --dry-run` to review the pending member. Use the member, pane and workdir shown in the notice to locate it, then inspect that pane yourself. If a trust or permission prompt is displayed, check its path and request and approve it yourself only if you understand and accept it; do not approve an unclear request. After resolving any prompt, run `hj.py resume <squad> --yes` to explicitly continue startup and deliver its boot prompt. The dry run only displays the plan. If the boot-prompt send returns nonzero, delivery may be uncertain; inspect the pane before taking action. A normal `--yes` resume does not automatically resend the prompt. Only after inspecting the pane, if you explicitly decide to retry, run `hj.py resume <squad> --member <member> --retry-prompt --yes`; `--member <member>` is required whenever using `--retry-prompt`, even if only one member is pending. The prompt may already have been delivered, so this explicit retry can send a duplicate. If continuation fails, the pane and pending task remain for inspection and retry. The skill does not edit Antigravity settings or bypass trust/permission checks, and does not auto-approve prompts, with one exception: the Workspace Trust dialog is approved automatically, for Antigravity (agy) members only (never for Claude Code or OpenCode) (`herdr agent send-keys <agent> Enter`, then `herdr agent wait <agent> --until idle --timeout 60000`) only when the pane workdir resolves (realpath, no `..`/symlink escape) under `~/.honjin-wt`, the visible screen shows `Do you trust the contents of this project?` and `Yes, I trust this folder` with that option preselected (the known body line `Antigravity CLI requires permission to read, edit, and execute files here.` is tolerated; `No, exit` selected is rejected), and no other prompt is shown. On any mismatch, failure or timeout nothing is approved and the pending flow above applies. A one-line notice goes to stderr.
+- **Antigravity squad-member startup approval and recovery**: This applies when `hj.py squad-create` starts an Antigravity lead or `hj.py worker` starts an Antigravity squad worker, and to resuming those squad members; it does not apply to starting `pmo`. If starting one of these Antigravity squad members or delivering its initial boot prompt fails before initialization completes (including when it may be waiting for workspace trust or permission approval), honjin-go keeps its pane, workspace and pending task for inspection. This is not a successful initialization, and a startup failure is not automatically fixed. First run `hj.py resume <squad> --dry-run` to review the pending member. Use the member, pane and workdir shown in the notice to locate it, then inspect that pane yourself. If a trust or permission prompt is displayed, check its path and request and approve it yourself only if you understand and accept it; do not approve an unclear request. After resolving any prompt, run `hj.py resume <squad> --yes` to explicitly continue startup and deliver its boot prompt. The dry run only displays the plan. If the boot-prompt send returns nonzero, delivery may be uncertain; inspect the pane before taking action. A normal `--yes` resume does not automatically resend the prompt. Only after inspecting the pane, if you explicitly decide to retry, run `hj.py resume <squad> --member <member> --retry-prompt --yes`; `--member <member>` is required whenever using `--retry-prompt`, even if only one member is pending. The prompt may already have been delivered, so this explicit retry can send a duplicate. If continuation fails, the pane and pending task remain for inspection and retry. The skill does not edit Antigravity settings or bypass trust/permission checks, and does not auto-approve prompts, with one exception: the Workspace Trust dialog is approved automatically, for Antigravity (agy) members only (never for Claude Code or OpenCode) (`herdr agent send-keys <agent> Enter`, then `herdr agent wait <agent> --until idle --timeout 60000`) only when the pane workdir resolves (realpath, no `..`/symlink escape) under `~/.honjin-wt`, the visible screen shows `Do you trust the contents of this project?` and `Yes, I trust this folder` with that option preselected (the known body line `Antigravity CLI requires permission to read, edit, and execute files here.` is tolerated; `No, exit` selected is rejected), and no other prompt is shown. On any mismatch, failure or timeout nothing is approved and the pending flow above applies. A one-line notice goes to stderr.
 - **Keeping PR squads open**: A squad that opens a pull request is not closed automatically when the PR is created; it remains active until the PR is merged or closed, or until you explicitly ask `pm` to close it, so you can continue requesting review-comment fixes or follow-up changes in the same squad.
 
 To see all commands:
@@ -158,7 +158,7 @@ python3 "<skill-folder>/scripts/hj.py" -h
 | `<squad>-lead` | 1 per squad | Owns the spec and the acceptance: manages workers, reviews, checks goals, reports. Does not implement |
 | `<squad>-wk-<role>` | 0 or more | Does the assigned work |
 
-The procedures are in [`SKILL.md`](skills/honjin/SKILL.md) and [`references/`](skills/honjin/references/).
+The procedures are in [`SKILL.md`](skills/honjin-go/SKILL.md) and [`references/`](skills/honjin-go/references/).
 
 ## Report UI
 
