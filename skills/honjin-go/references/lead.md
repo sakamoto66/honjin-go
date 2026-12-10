@@ -17,7 +17,7 @@ Send honjin messages with `hj send <role> --body -` (or `--body-file`). Reports 
 
 After the spec is settled (and approved by the user when needed), before implementation starts, decide who implements:
 
-- **solo** — lead implements in its own working directory (the squad branch). Choose solo only when all hold:
+- **solo** — lead implements in its own working directory (the squad branch; for a squad without a worktree, only no-code deliverables such as reports). Choose solo only when all hold:
   - small change: about 3 files or fewer and about 100 changed lines or fewer, tests included (a guide, not a hard limit);
   - no gain from parallel work (one continuous change);
   - no broad investigation needed (a few files are enough to read);
@@ -64,7 +64,7 @@ Workers may send an optional handoff note before a planned worker or CLI transit
 ## Review
 
 - For each deliverable, assign a worker not involved in implementation (`review`). Request must include goals, spec path, diff range, and what to inspect.
-- Solo: always assign a `review` worker (no `--worktree`; it reads your working directory and does not change it). Commit before requesting review, and re-check your own diff against the spec and the project's review rules first. Fix findings yourself.
+- Solo: always assign a `review` worker (no `--worktree`; it reads your working directory and does not change it). Commit before requesting review, and re-check your own diff first against the spec, for out-of-scope changes and secrets/local absolute paths, and against the project's review rules; record the result under "Review findings and responses" in the report. Fix findings yourself.
 - Reviewer checks diff against spec and also points out spec gaps/contradictions.
 - Lead decides each finding: fix or not (with reason).
 - Send back at most twice. If a third pass is needed, escalate situation/options to pm.

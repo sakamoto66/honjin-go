@@ -65,7 +65,7 @@
 ```mermaid
 flowchart LR
   user["ユーザー"] <--> pm["pm（窓口）"]
-  pm <--> lead["squad-lead（仕様・レビュー・PR）"]
+  pm <--> lead["squad-lead（仕様・レビュー・PR、小さい作業は自分で実装）"]
   lead <--> worker["squad-wk-role（実装・作業）"]
   pm <--> pmo["pmo（記録・衝突検出 / 指示は出さない）"]
   pmo <--> lead
