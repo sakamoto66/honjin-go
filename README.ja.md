@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/honjin-icon.png" alt="honjin icon" width="220">
+  <img src="assets/honjin-icon.png" alt="honjin-go icon" width="220">
 </p>
 
-<h1 align="center">honjin</h1>
+<h1 align="center">honjin-go</h1>
 
 <p align="center">
   複数の開発タスクを AI コーディングエージェントのチームに並列で任せ、人間は仕様判断に集中するための開発ワークフロー。<br>
@@ -45,7 +45,7 @@
 ## 実際の流れ（イメージ）
 
 <p align="center">
-  <img src="assets/honjin-workflow.png" alt="honjin 並列開発ワークフローのイメージ" width="760">
+  <img src="assets/honjin-workflow.png" alt="honjin-go 並列開発ワークフローのイメージ" width="760">
 </p>
 
 たとえば、`pm` に **「GitHub Issue 3件を並列で直して、それぞれ PR を作って」** と伝えた場合、次の流れで進みます。
@@ -58,7 +58,7 @@
 
 ## 仕組みと概要
 
-`honjin` は、依頼を複数のコーディングエージェントで進めるためのエージェントスキルです。本陣（`honjin`）は `pm`、`pmo`、複数の squad（それぞれ lead と worker）で構成します。エージェントは [herdr](https://github.com/herdrdev/herdr) の pane に配置し、メッセージは [`herdr agent prompt`](https://herdr.dev/docs/agent-automation) で届けます。同じ仕組みで、どのプロジェクトでも Claude Code、Antigravity（`agy`）、OpenCode に対応します。
+`honjin-go` は、依頼を複数のコーディングエージェントで進めるためのエージェントスキルです。本陣（`honjin`）は `pm`、`pmo`、複数の squad（それぞれ lead と worker）で構成します。エージェントは [herdr](https://github.com/herdrdev/herdr) の pane に配置し、メッセージは [`herdr agent prompt`](https://herdr.dev/docs/agent-automation) で届けます。同じ仕組みで、どのプロジェクトでも Claude Code、Antigravity（`agy`）、OpenCode に対応します。
 
 あなたが話す相手は `pm` です。`pm` はミッションごとに、確認方法のある目標を持つ squad を作ります。git リポジトリでは、squad は専用の worktree で作業します。squad の lead が仕様を書き、worker を起動し、レビューと目標の確認をして、コードを変えた場合は pull request を作ります。マージするのはあなたです。
 
@@ -102,7 +102,7 @@ Linux（WSL2）上の herdr 0.9.5 で使ってきました。macOS では確認�
 [skills CLI](https://github.com/vercel-labs/skills) でグローバルにインストールします:
 
 ```bash
-npx skills add sakamoto66/honjin-skill -g
+npx skills add sakamoto66/honjin-go -g
 ```
 
 ### 削除
@@ -110,7 +110,7 @@ npx skills add sakamoto66/honjin-skill -g
 スキルを削除するときは次のとおりです:
 
 ```bash
-npx skills remove honjin -g
+npx skills remove honjin-go -g
 ```
 
 スキルを削除しても、実行中に加えた変更は元に戻りません。worktree とブランチ（`~/.honjin-wt/`）、`.honjin/`、`.git/info/exclude` の行は残ります。[権限と安全上の注意](#権限と安全上の注意)を参照してください。
@@ -118,14 +118,14 @@ npx skills remove honjin -g
 ## 使い方
 
 1. プロジェクトで herdr の pane を開き、`claude`、`agy` または `opencode` を起動します。
-2. pm として動くように頼みます。例: `honjin で pm として動いて`（Claude Code では `/honjin pm` も使えます）。
+2. pm として動くように頼みます。例: `honjin-go で pm として動いて`（Claude Code では `/honjin-go pm` も使えます）。
 3. `pm` が `pmo` とダッシュボードを配置します。
 4. やりたいことを `pm` に伝えます。何かを変える作業や長くかかる作業では、`pm` が squad を作り、squad には専用の herdr workspace が用意されます。
 5. 仕様の質問が待っていると `pm` が知らせたら、lead の pane で答えます。権限の確認画面には、表示された pane で自分で答えます。
 6. 結果と pull request を確認し、自分でマージします。
 
 <p align="center">
-  <img src="assets/honjin-cli.png" alt="honjin 起動後の herdr 画面（pm・pmo・ダッシュボード）" width="760">
+  <img src="assets/honjin-cli.png" alt="honjin-go 起動後の herdr 画面（pm・pmo・ダッシュボード）" width="760">
 </p>
 
 ### 運用の詳細
@@ -136,11 +136,11 @@ npx skills remove honjin -g
   - **ファストパスとキュー配送**: 宛先に先行キューがなく、`blocked` でも `focused` でもない場合は（`working` 中を含め）`herdr agent prompt` で即時送信します。宛先が `blocked`、フォーカス中（`focused`: 画面出力が約 4 秒間変化しなくなるまで待機して入力割り込みを防止）、または先行キューがある場合は `.honjin/pmo/queue/` に積み、オンデマンドの単一ドレイナー（`hj.py queue drain`、空になれば終了。`hj.py dashboard --watch` からも配送トリガ）が宛先単位の FIFO で配送します。
   - **タイムアウトとキュー管理**: 既定 30 分（`--timeout SECONDS`）を超過したメッセージやペイン消失時のメッセージは `.honjin/pmo/queue/failed/` へ退避し、`hj.py dashboard`（`Needs attention`）と `hj.py queue list` に警告表示します。キューをバイパスして即時送信する `hj.py send --no-queue`、一覧表示の `hj.py queue list`、即時配送試行の `hj.py queue flush`、キャンセルの `hj.py queue cancel <id>` が使えます。
 - **仕様質問の待機通知**: `lead` が自身の pane でユーザーに仕様質問を出す際は、質問本文や選択肢を含めず待機中の herdr ワークスペース／pane のみを伝える短い `[report]` を `pm` へ送ります。`pm` は質問の再提示や質問 UI の起動を行わず、プレーンテキストで待機場所のみを通知します。
-- **任意の手動引き継ぎ**: 予定された worker／CLI の交代前、長いタスクの検証済み節目、完了報告時には、worker が [`handoff.md`](skills/honjin/references/handoff.md) を基にしたメモをメインcheckoutの`.honjin/YYYY-MM-DD/`に独立したMarkdownとして保存し、`hj.py report-path`の`report=`パス（`attachments=`ではない方）をleadへ報告します。毎ターンや短い単発作業では不要です。再利用テンプレートは英語ですが、実際のメモはそのミッションでユーザーが使っている言語で記入し、必要なら見出しも翻訳できます。必要な場合に限り、leadが次のtask fileにパスを記し、次担当にメインcheckoutの`.honjin/`内にあることを伝えます。`hj resume`はhandoff fileを自動読込しません。
+- **任意の手動引き継ぎ**: 予定された worker／CLI の交代前、長いタスクの検証済み節目、完了報告時には、worker が [`handoff.md`](skills/honjin-go/references/handoff.md) を基にしたメモをメインcheckoutの`.honjin/YYYY-MM-DD/`に独立したMarkdownとして保存し、`hj.py report-path`の`report=`パス（`attachments=`ではない方）をleadへ報告します。毎ターンや短い単発作業では不要です。再利用テンプレートは英語ですが、実際のメモはそのミッションでユーザーが使っている言語で記入し、必要なら見出しも翻訳できます。必要な場合に限り、leadが次のtask fileにパスを記し、次担当にメインcheckoutの`.honjin/`内にあることを伝えます。`hj resume`はhandoff fileを自動読込しません。
 - **記録と worktree**: 記録はメインのチェックアウトの `.honjin/` に保存され、git リポジトリではこのフォルダが `.git/info/exclude` に追加されます。worktree は `~/.honjin-wt/` の下に作られます（`HJ_WT_HOME` で変更できます）。squad を閉じても worktree とブランチは残ります。
 - **再起動後の確認と再開**: 再起動後は、`hj.py reconcile`（エイリアス: `doctor`）でアクティブな squad／メンバーの生存確認を行い、停止中のメンバー候補を表示します（自動再起動はしません）。`hj.py resume <squad> --dry-run` で計画を確認したうえで、`hj.py resume <squad> --yes` を実行すると、`.honjin/pmo/prompts/` に保存されたプロンプトから明示的に再開できます。
 - **曖昧な pending prompt がある場合の workspace 再作成**: workspace が欠落し、active member に送信結果が曖昧な boot prompt があるとき、`hj.py resume <squad> --recreate-workspace` は workspace の再作成を中止し、保留状態を維持します。
-- **Antigravity squad member の起動承認と再開**: 対象は `hj.py squad-create` による Antigravity lead の起動、`hj.py worker` による Antigravity squad worker の起動、およびそれら squad member の再開です。`pmo` の起動は今回の対象外です。これらの Antigravity squad member の起動または最初の boot prompt 送信が失敗し、初期化が完了しない場合（workspace trust や権限の承認待ちの可能性がある場合を含む）、honjin は確認できるよう pane、workspace、保留中のタスクを保持します。これは起動完了を意味せず、起動失敗を自動解決するものでもありません。まず `hj.py resume <squad> --dry-run` で保留中のメンバーを確認してください。案内に表示されたメンバー、pane、workdir をもとに対象を見つけ、pane を自分で確認します。trust や権限の確認が表示されている場合は、対象パスと要求内容を確認し、理解して承認できる場合に限って自分で承認してください。不明な要求は承認しないでください。確認画面に対応した後で `hj.py resume <squad> --yes` を実行すると、明示的に起動を続行して boot prompt を送ります。dry-run は計画を表示するだけです。boot prompt の送信が非0で終了した場合、実際に届いたかは不明なことがあります。対処前にpaneを自分で確認してください。通常の `--yes` resume はpromptを自動再送しません。paneを確認した後、明示的に再試行すると決めた場合に限り `hj.py resume <squad> --member <member> --retry-prompt --yes` を実行してください。`--retry-prompt` を使う場合は、保留中のメンバーが一人だけでも `--member <member>` が必須です。promptが実際には届いていた可能性があるため、この明示的な再試行で重複送信されることがあります。続行に失敗した場合も、確認・再試行できるよう pane と保留中のタスクは保持されます。Antigravity の設定変更、trust／権限チェックの回避、確認の自動承認は行いません。ただし例外として Workspace Trust ダイアログのみ、Antigravity（agy）の member に限り（Claude Code／OpenCode では行いません）、ペインの workdir が `~/.honjin-wt` 配下（realpath 解決後、`..`／symlink で外れない）で、可視画面に `Do you trust the contents of this project?` と `Yes, I trust this folder`（既定選択）が表示され（既知の本文行 `Antigravity CLI requires permission to read, edit, and execute files here.` は許容、`No, exit` が選択状態なら不承認）、他種のプロンプトがない場合に限り自動承認します（`herdr agent send-keys <agent> Enter` → `herdr agent wait <agent> --until idle --timeout 60000`）。不一致・失敗・タイムアウト時は承認せず上記の保留フローになります。承認時は stderr に 1 行出力します。
+- **Antigravity squad member の起動承認と再開**: 対象は `hj.py squad-create` による Antigravity lead の起動、`hj.py worker` による Antigravity squad worker の起動、およびそれら squad member の再開です。`pmo` の起動は今回の対象外です。これらの Antigravity squad member の起動または最初の boot prompt 送信が失敗し、初期化が完了しない場合（workspace trust や権限の承認待ちの可能性がある場合を含む）、honjin-go は確認できるよう pane、workspace、保留中のタスクを保持します。これは起動完了を意味せず、起動失敗を自動解決するものでもありません。まず `hj.py resume <squad> --dry-run` で保留中のメンバーを確認してください。案内に表示されたメンバー、pane、workdir をもとに対象を見つけ、pane を自分で確認します。trust や権限の確認が表示されている場合は、対象パスと要求内容を確認し、理解して承認できる場合に限って自分で承認してください。不明な要求は承認しないでください。確認画面に対応した後で `hj.py resume <squad> --yes` を実行すると、明示的に起動を続行して boot prompt を送ります。dry-run は計画を表示するだけです。boot prompt の送信が非0で終了した場合、実際に届いたかは不明なことがあります。対処前にpaneを自分で確認してください。通常の `--yes` resume はpromptを自動再送しません。paneを確認した後、明示的に再試行すると決めた場合に限り `hj.py resume <squad> --member <member> --retry-prompt --yes` を実行してください。`--retry-prompt` を使う場合は、保留中のメンバーが一人だけでも `--member <member>` が必須です。promptが実際には届いていた可能性があるため、この明示的な再試行で重複送信されることがあります。続行に失敗した場合も、確認・再試行できるよう pane と保留中のタスクは保持されます。Antigravity の設定変更、trust／権限チェックの回避、確認の自動承認は行いません。ただし例外として Workspace Trust ダイアログのみ、Antigravity（agy）の member に限り（Claude Code／OpenCode では行いません）、ペインの workdir が `~/.honjin-wt` 配下（realpath 解決後、`..`／symlink で外れない）で、可視画面に `Do you trust the contents of this project?` と `Yes, I trust this folder`（既定選択）が表示され（既知の本文行 `Antigravity CLI requires permission to read, edit, and execute files here.` は許容、`No, exit` が選択状態なら不承認）、他種のプロンプトがない場合に限り自動承認します（`herdr agent send-keys <agent> Enter` → `herdr agent wait <agent> --until idle --timeout 60000`）。不一致・失敗・タイムアウト時は承認せず上記の保留フローになります。承認時は stderr に 1 行出力します。
 - **PR を持つ squad の継続運用**: PR を作成した squad は PR 作成時点で自動解散せず、PR のマージ／クローズ、またはユーザーからの明示的な終了指示があるまで維持されます。レビュー指摘への対応や追加修正を、そのまま同じ squad に続けて依頼できます。
 
 すべてのコマンドは次で確認できます:
@@ -158,7 +158,7 @@ python3 "<skill-folder>/scripts/hj.py" -h
 | `<squad>-lead` | squad ごとに1 | 仕様と受け入れの責任者。worker の管理、レビュー、目標の確認、報告。実装はしません |
 | `<squad>-wk-<role>` | 0 以上 | 割り当てられた作業 |
 
-手順は [`SKILL.md`](skills/honjin/SKILL.md) と [`references/`](skills/honjin/references/) にあります。
+手順は [`SKILL.md`](skills/honjin-go/SKILL.md) と [`references/`](skills/honjin-go/references/) にあります。
 
 ## Report UI
 

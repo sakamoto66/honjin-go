@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "skills/honjin/scripts"
+SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "skills/honjin-go/scripts"
 SCRIPT = SCRIPTS_DIR / "hj.py"
 UI_SCRIPT = SCRIPTS_DIR / "ui.py"
 
@@ -2065,18 +2065,18 @@ class HonjinConventions(unittest.TestCase):
     def test_boot_prompt_uses_honjin_and_role_procedures(self):
         root = Path("/tmp/my-app")
         lead_prompt = hj.boot_prompt(root, "abc-lead", "lead", "squad=abc\ntask")
-        self.assertIn("then act as abc-lead of honjin.", lead_prompt)
+        self.assertIn("then act as abc-lead of honjin-go.", lead_prompt)
         self.assertIn(f"honjin={hj.honjin_name(root)} root={root} hj=", lead_prompt)
         self.assertIn("references/lead.md", lead_prompt)
         self.assertIn("squad=abc\ntask", lead_prompt)
 
         wk_prompt = hj.boot_prompt(root, "abc-wk-impl", "worker", "squad=abc\ntask")
-        self.assertIn("then act as abc-wk-impl of honjin.", wk_prompt)
+        self.assertIn("then act as abc-wk-impl of honjin-go.", wk_prompt)
         self.assertIn("references/worker.md", wk_prompt)
 
     def test_render_empty_and_active_squad(self):
         empty = hj.render([], [], set(), 100)
-        self.assertIn("honjin dashboard", empty)
+        self.assertIn("honjin-go dashboard", empty)
         self.assertIn("No active squads", empty)
 
         state = {
@@ -2155,9 +2155,9 @@ class HonjinConventions(unittest.TestCase):
                 mock.patch.object(hj, "send_message", side_effect=fake_send):
             hj.notify(root, "abc", "abc-wk-impl: blocked")
 
-        self.assertEqual(run_calls[0][:4], ["herdr", "notification", "show", "honjin [abc]"])
+        self.assertEqual(run_calls[0][:4], ["herdr", "notification", "show", "honjin-go [abc]"])
         self.assertEqual([s[0] for s in sent], ["pm", "abc-lead"])
-        self.assertTrue(all("honjin [abc]" in s[1] for s in sent))
+        self.assertTrue(all("honjin-go [abc]" in s[1] for s in sent))
 
         sent.clear()
         with mock.patch.object(hj, "run", side_effect=fake_run), \
@@ -2231,7 +2231,7 @@ class ReportUI(unittest.TestCase):
         status, srv, _, body = get("/")
         self.assertEqual(status, 200)
         self.assertEqual(srv.strip(), "hj-report-ui")
-        self.assertIn("honjin Report UI", body)
+        self.assertIn("honjin-go Report UI", body)
         self.assertIn("<h2>Squads</h2>", body)
         self.assertIn('href="/s/abc"', body)
         self.assertIn("HJ-1", body)

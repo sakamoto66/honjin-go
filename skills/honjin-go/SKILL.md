@@ -1,12 +1,12 @@
 ---
-name: honjin
-description: Run requests with a pm, a pmo and multiple squads (a lead and workers) using herdr panes and herdr agent prompts. Works in any project, with Claude Code, Antigravity (agy) and OpenCode. Use when asked to work with honjin, to act as pm, to create a squad, or to act as pmo, lead or worker.
+name: honjin-go
+description: Run requests with a pm, a pmo and multiple squads (a lead and workers) using herdr panes and herdr agent prompts. Works in any project, with Claude Code, Antigravity (agy) and OpenCode. Use when asked to work with honjin-go, to act as pm, to create a squad, or to act as pmo, lead or worker.
 argument-hint: "pm | pmo | <squad>-lead | <squad>-wk-<role>"
 ---
 
-# honjin
+# honjin-go
 
-`honjin` runs work with coding agents inside herdr. Use this file as the shared protocol; read only the role procedure you need.
+`honjin-go` runs work with coding agents inside herdr. Use this file as the shared protocol; read only the role procedure you need.
 
 ## Roles
 

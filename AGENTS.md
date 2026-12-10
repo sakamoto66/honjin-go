@@ -1,10 +1,10 @@
 # AGENTS.md
 
-`honjin-skill` リポジトリにおける開発エージェントおよびコントリビューター向けの共通ルール索引です。
+`honjin-go` リポジトリにおける開発エージェントおよびコントリビューター向けの共通ルール索引です。
 
 ## リポジトリ構成
 
-- `skills/honjin/` — スキル本体
+- `skills/honjin-go/` — スキル本体
   - `SKILL.md` — 共有プロトコル・ロール定義
   - `references/` — ロール別手順書（`pm.md`, `pmo.md`, `lead.md`, `worker.md`）
   - `scripts/hj.py` — `honjin` 管理 CLI
@@ -15,7 +15,7 @@
 
 ## 技術制約・テスト
 
-- `skills/honjin/scripts/` 配下のスクリプトは **Python 3.9+ の標準ライブラリのみ**で動作させること。外部 PyPI 依存を追加しない。
+- `skills/honjin-go/scripts/` 配下のスクリプトは **Python 3.9+ の標準ライブラリのみ**で動作させること。外部 PyPI 依存を追加しない。
 - 変更後はリポジトリルートで以下のテストを実行し、全件通過を確認すること:
   ```bash
   python3 -m unittest discover -s tests
@@ -23,7 +23,7 @@
 
 ## ドキュメント整合性
 
-- `skills/honjin/` 内の手順（`SKILL.md`, `references/*.md`）やスクリプト仕様（`hj.py`, `ui.py`）を変更する場合は、`README.md` および `README.ja.md` との整合性を保つこと。
+- `skills/honjin-go/` 内の手順（`SKILL.md`, `references/*.md`）やスクリプト仕様（`hj.py`, `ui.py`）を変更する場合は、`README.md` および `README.ja.md` との整合性を保つこと。
 
 ## セキュリティ・外部データ・秘密情報
 
