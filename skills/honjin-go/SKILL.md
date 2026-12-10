@@ -14,7 +14,7 @@ argument-hint: "pm | pmo | <squad>-lead | <squad>-wk-<role>"
 |---|---|---|---|---|
 | `pm` | 1 | User contact, mission goals, squad create/continue/close, final user report | Implementing, spec decisions on user-visible behavior | `references/pm.md` |
 | `pmo` | 1 | Records, cross-squad conflict detection, environment notes, issue tracking | Giving orders, changing code | `references/pmo.md` |
-| `<squad>-lead` | 1 per squad | Spec, task split, worker management, review, goal verification, PR/report | Implementing | `references/lead.md` |
+| `<squad>-lead` | 1 per squad | Spec, solo/team decision, task split, worker management, review, goal verification, PR/report; implementing small work itself (solo) | Implementing alongside implementation workers | `references/lead.md` |
 | `<squad>-wk-<role>` | 0+ per squad | Assigned task only | Scope/spec/permission decisions | `references/worker.md` |
 
 - `<squad>` is a squad name: three lowercase letters, not `pmo`, never reused. One squad = one mission = one herdr workspace.
@@ -124,5 +124,6 @@ It serves only `.honjin/` and registered artifacts. Dot-names are never served. 
 ## Operating rules
 
 - Members never change code in the same working directory at the same time.
+- After the spec is settled, lead decides whether to implement the mission itself (solo) or have workers implement it (team), by work volume (see `references/lead.md`). A solo mission still gets an independent `review` worker.
 - Run one heavy job at a time on a machine: `flock /tmp/honjin-heavy.lock <command>`.
 - Report completion with checked facts; mark unchecked items as "not verified".

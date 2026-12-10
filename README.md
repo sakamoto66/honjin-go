@@ -37,7 +37,7 @@
 ## What You Can Use It For
 
 1. **Run multiple tasks in parallel with independent PRs**: Isolate bug fixes, feature work, and documentation updates into per-squad git worktrees (`~/.honjin-wt/`) so tasks move forward simultaneously and produce separate pull requests.
-2. **Delegate end-to-end from spec checks to independent review, testing, and PR creation**: A non-implementing `lead` handles spec clarification, task splitting, integration, and verification, while an independent `review` worker (uninvolved in implementation) reviews against the spec—letting you focus on spec decisions and final merges.
+2. **Delegate end-to-end from spec checks to independent review, testing, and PR creation**: `lead` handles spec clarification, task splitting, integration, and verification (implementing only small missions itself), while an independent `review` worker (uninvolved in implementation) reviews against the spec—letting you focus on spec decisions and final merges.
 3. **Research, design, and artifact comparison without code changes (`--no-worktree` + Report UI)**: For technical investigations, design docs, or HTML/image artifacts that do not modify code, `pm` can spin up a `--no-worktree` squad and surface reports and artifacts in the local Report UI (`127.0.0.1`).
 4. **Mix CLIs and models by role (`--type` / `--model`)**: Combine Claude Code (`claude`), Antigravity CLI (`agy`), and OpenCode (`opencode`) inside one `honjin`—for example, using a stronger model for architecture and review and a faster model for routine tasks.
 5. **Capture out-of-scope issues discovered along the way**: Any off-mission issues spotted during implementation or research are logged by `pmo` as local issues (`HJ-N`) so nothing gets dropped. You pick and approve only the ones you want promoted to GitHub Issues.
@@ -52,7 +52,7 @@ For example, when you tell `pm` *"Fix these 3 GitHub issues in parallel and open
 
 1. **Team setup**: `pm` creates three squads, each with its own dedicated herdr workspace and git worktree.
 2. **Spec confirmation only when needed**: When a decision affects user-visible behavior, `pm` sends a brief plain-text notice telling you which herdr workspace/pane is waiting (without re-asking the question or opening a question UI in the `pm` pane), and you answer directly in the corresponding squad's `lead` pane.
-3. **Parallel implementation, independent review, and test verification**: Inside each squad, `lead` coordinates implementation workers and an independent `review` worker to verify and integrate the changes. Any out-of-scope issues noticed along the way are recorded by `pmo` as `HJ-N`.
+3. **Parallel implementation, independent review, and test verification**: Inside each squad, `lead` coordinates implementation workers (or, for small work, implements it alone) and an independent `review` worker to verify and integrate the changes. Any out-of-scope issues noticed along the way are recorded by `pmo` as `HJ-N`.
 4. **PRs and reports delivered**: Each squad delivers a pull request and a completion report backed by verification evidence (browsable in the Report UI).
 5. **Human review, merge, and follow-up**: You review the changes and merge the PRs. Squads with open PRs are not automatically closed when the PR is created—they remain active until the PR is merged or closed, or until you explicitly ask to close them, so you can continue requesting review-comment fixes or follow-up changes in the same squad.
 
@@ -60,7 +60,7 @@ For example, when you tell `pm` *"Fix these 3 GitHub issues in parallel and open
 
 `honjin-go` is an agent skill that runs your requests with coding agents organized under a `honjin`: a `pm`, a `pmo` and any number of squads, each with a lead and workers. It places the agents in [herdr](https://github.com/herdrdev/herdr) panes and delivers their messages with [`herdr agent prompt`](https://herdr.dev/docs/agent-automation), so the same mechanism works with Claude Code, Antigravity (`agy`) and OpenCode in any project.
 
-You talk to `pm`. `pm` creates a squad for each mission, with goals that can be verified; in a git repository a squad works in its own worktree. The squad's lead writes the spec, starts workers, reviews, checks the goals, and opens a pull request when code changed. You merge it.
+You talk to `pm`. `pm` creates a squad for each mission, with goals that can be verified; in a git repository a squad works in its own worktree. The squad's lead writes the spec, decides by work volume whether to implement small work itself (solo) or start implementation workers (team), has an independent worker review, checks the goals, and opens a pull request when code changed. You merge it.
 
 ```mermaid
 flowchart LR
@@ -156,7 +156,7 @@ python3 "<skill-folder>/scripts/hj.py" -h
 |---|---|---|
 | `pm` | 1 | Your point of contact. Creates, continues and closes squads; sets mission goals |
 | `pmo` | 1 | Supports `pm`, keeps records, detects conflicts between squads. Gives no orders |
-| `<squad>-lead` | 1 per squad | Owns the spec and the acceptance: manages workers, reviews, checks goals, reports. Does not implement |
+| `<squad>-lead` | 1 per squad | Owns the spec and the acceptance: decides solo or team, manages workers, reviews, checks goals, reports. Implements only small missions itself (solo: about 3 files / 100 lines or fewer, still reviewed by an independent `review` worker) |
 | `<squad>-wk-<role>` | 0 or more | Does the assigned work |
 
 The procedures are in [`SKILL.md`](skills/honjin-go/SKILL.md) and [`references/`](skills/honjin-go/references/).
