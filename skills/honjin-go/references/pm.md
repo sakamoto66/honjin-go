@@ -59,9 +59,8 @@ The squad branch is the one branch that is pushed and opened as a PR, under the 
 
 - Send honjin messages with `hj send` only. Keep requests/decisions in messages and records (`hj state`, reports, `state.md`).
 - Answer lead questions within the request. pm does not decide user-visible behavior additions/changes. For permission-needed actions, ask user with situation/options/recommendation/what can proceed without waiting; return answer verbatim.
-- Lead discusses spec directly with user. When receiving lead's wait-for-user `[report]` or an `[auto-monitor]` blocked alert, output only a brief plain-text notice telling the user which herdr workspace/pane is waiting. Do NOT re-ask the question, re-present options, or invoke any interactive question UI (`ask_question`, `AskUserQuestion`, etc.) in the `pm` pane.
+- Lead discusses spec directly with user. When receiving lead's wait-for-user `[report]`, or an `[auto-monitor]` alert that a pane is blocked on a permission/question prompt (inspect with `hj dashboard` and `herdr agent read` / `herdr pane list`), tell the user in one plain-text line which herdr workspace/pane is waiting. The user answers in that pane, so do not repeat the question or options here or open a question UI (`ask_question`, `AskUserQuestion`, etc.) in the `pm` pane: a second copy invites a second, conflicting answer.
 - While waiting for user, lead sets `--waiting-user`; lead clears it after answer.
-- On `[auto-monitor]`, inspect with `hj dashboard` and `herdr agent read` (or `herdr pane list`). If blocked on a permission/question prompt, notify the user in plain text only (workspace/pane only, no question UI or re-asking).
 - If a PR addressing an issue was closed without merge, tell pmo.
 
 ## Artifacts for user viewing
