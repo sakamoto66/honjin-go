@@ -85,7 +85,7 @@ MIN_PYTHON = (3, 9)
 
 
 def check_requirements():
-    """(missing, warnings): what stops honjin from running, and what only limits some of its work."""
+    """(missing, warnings): what stops honjin-go from running, and what only limits some of its work."""
     missing, warnings = [], []
     if sys.version_info < MIN_PYTHON:
         missing.append("python %d.%d or later is required" % MIN_PYTHON)

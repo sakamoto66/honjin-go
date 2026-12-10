@@ -7,7 +7,7 @@
 - `skills/honjin-go/` — スキル本体
   - `SKILL.md` — 共有プロトコル・ロール定義
   - `references/` — ロール別手順書（`pm.md`, `pmo.md`, `lead.md`, `worker.md`）
-  - `scripts/hj.py` — `honjin` 管理 CLI
+  - `scripts/hj.py` — `honjin-go` 管理 CLI
   - `scripts/ui.py` — ローカル Report UI サーバー
 - `tests/` — Python 標準ライブラリ `unittest` ベースのテストスイート
 - `README.md` / `README.ja.md` — 利用者向けドキュメント（英語・日本語）
