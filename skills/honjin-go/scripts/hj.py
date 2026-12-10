@@ -33,6 +33,8 @@ TYPES = ("claude-code", "antigravity", "opencode")
 HERRDR_KINDS = {"claude-code": "claude", "antigravity": "agy", "opencode": "opencode"}
 SQUAD_STATES = ("planning", "working", "review", "waiting_user", "done", "aborted", "closed")
 FINISHED = ("done", "aborted", "closed")
+# pushRemote of worker branches: a remote that must not exist, so a bare `git push` fails.
+LOCAL_ONLY_REMOTE = "hj-local-only"
 ROW_WIDTH = 3
 STALL_SECONDS = 600
 QUEUE_TTL_SECONDS = 1800
@@ -869,8 +871,12 @@ def check_squad_name(s):
         raise Fail("a squad name is 3 lowercase letters (pmo is reserved)")
 
 
+def worktree_path(root, rel):
+    return WT_HOME / f"{root.name}-{honjin_name(root)[-4:]}" / rel
+
+
 def make_worktree(root, rel, branch, base):
-    path = WT_HOME / f"{root.name}-{honjin_name(root)[-4:]}" / rel
+    path = worktree_path(root, rel)
     if path.exists():
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -880,6 +886,42 @@ def make_worktree(root, rel, branch, base):
     else:
         git(["worktree", "add", "-b", branch, path, base], root)
     return path
+
+
+def default_branch_names(root):
+    """Names of the default branch: what origin/HEAD points to, plus main and master."""
+    names = {"main", "master"}
+    head = git(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], root, check=False)
+    ref = head.stdout.strip()
+    if head.returncode == 0 and ref.startswith("refs/remotes/origin/"):
+        names.add(ref[len("refs/remotes/origin/"):])
+    return names
+
+
+def check_new_branch(root, squad, branch):
+    """Refuse a --branch name that is invalid, already exists or is the default branch.
+
+    Only local refs are read (remote-tracking refs included); nothing is fetched.
+    """
+    checked = git(["check-ref-format", "--branch", branch], root, check=False)
+    if checked.returncode != 0 or checked.stdout.strip() != branch:
+        raise Fail(f"{branch!r} is not a valid branch name")
+    # Worker branches are hj/<squad>/<role>; a squad branch must not take their place.
+    if branch in ("hj", f"hj/{squad}") or branch.startswith(f"hj/{squad}/"):
+        raise Fail(f"{branch!r} collides with the worker branches hj/{squad}/<role>")
+    if branch in default_branch_names(root):
+        raise Fail(f"{branch!r} is the default branch name; choose a new branch name")
+    if git(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], root, check=False).returncode == 0:
+        raise Fail(f"branch {branch!r} already exists locally; choose a new branch name")
+    for remote in git(["remote"], root).stdout.split():
+        ref = f"refs/remotes/{remote}/{branch}"
+        if git(["rev-parse", "--verify", "--quiet", ref], root, check=False).returncode == 0:
+            raise Fail(f"branch {branch!r} already exists on remote {remote!r}; choose a new branch name")
+
+
+def make_local_only(root, branch):
+    """Point the branch's pushRemote at a missing remote so a bare `git push` fails."""
+    git(["config", f"branch.{branch}.pushRemote", LOCAL_ONLY_REMOTE], root)
 
 
 def squad_branch_base(root):
@@ -904,6 +946,8 @@ def cmd_squad_create(args):
     honjin = honjin_name(root)
     s = args.squad
     check_squad_name(s)
+    if args.branch is not None and args.no_worktree:
+        raise Fail("--branch cannot be used with --no-worktree")
     task = read_task(args.task_file)
     if not task:
         raise Fail("the request in --task-file is empty")
@@ -923,8 +967,14 @@ def cmd_squad_create(args):
                 "note": "", "waiting_on_user": "", "members": {},
                 "workdir": str(root), "branch": "", "reports": [],
             }
+            if args.branch is not None:
+                if not is_git(root):
+                    raise Fail("--branch needs a git repository")
+                check_new_branch(root, s, args.branch)
+                if worktree_path(root, f"{s}/main").exists():
+                    raise Fail(f"{worktree_path(root, f'{s}/main')} already exists; remove it or choose another squad name")
             if is_git(root) and not args.no_worktree:
-                branch = f"hj/{s}/main"
+                branch = args.branch if args.branch is not None else f"hj/{s}/main"
                 base = args.base if args.base is not None else squad_branch_base(root)
                 state["workdir"] = str(make_worktree(root, f"{s}/main", branch, base))
                 state["branch"] = branch
@@ -936,7 +986,7 @@ def cmd_squad_create(args):
             composed = f"squad={s}\n{task}"
             task_file = persist_task(root, s, name, composed, args.task_file)
             state["task_file"] = task_file
-            member_state = member(agent_type, workdir, model, root, task_file)
+            member_state = member(agent_type, workdir, model, root, task_file, state["branch"])
             if agent_type == "antigravity":
                 member_state.update({
                     "startup_pending": True, "startup_phase": "pane",
@@ -978,13 +1028,15 @@ def cmd_squad_create(args):
         print(f"squad={s} workspace={state['workspace']} lead={name} workdir={workdir}")
 
 
-def member(agent_type, project, model, root, task_file=""):
+def member(agent_type, project, model, root, task_file="", branch=""):
     data = {
         "type": agent_type, "dir": str(project), "model": model or "",
         "active": True, "since": now(),
     }
     if task_file:
         data["task_file"] = task_file
+    if branch:
+        data["branch"] = branch
     return data
 
 
@@ -1078,16 +1130,21 @@ def cmd_worker(args):
             model = launch_model(agent_type, args.model)
             workdir = Path(state["workdir"])
             extra = f"squad={s}\n"
+            branch = ""
             if args.worktree:
                 if not state["branch"]:
                     raise Fail("this squad does not use a worktree")
+                if git(["config", "--get-regexp", rf"^remote\.{LOCAL_ONLY_REMOTE}\."], root,
+                       check=False).stdout.strip():
+                    raise Fail(f"a remote named {LOCAL_ONLY_REMOTE!r} exists; worker branches rely on it not existing")
                 branch = f"hj/{s}/{args.role}"
                 workdir = make_worktree(root, f"{s}/{args.role}", branch, state["branch"])
+                make_local_only(root, branch)
                 extra += f"branch={branch} (merge into {state['branch']})\n"
             anchor, split = worker_anchor(root, s, state)
         composed = extra + task
         task_file = persist_task(root, s, name, composed, args.task_file)
-        member_state = member(agent_type, workdir, model, root, task_file)
+        member_state = member(agent_type, workdir, model, root, task_file, branch)
         callback = None
         if agent_type == "antigravity":
             member_state.update({
@@ -2762,13 +2819,23 @@ def main():
         "--base",
         help="start point of the squad branch (default: current upstream, else local branch or HEAD when detached)",
     )
-    p.add_argument("--no-worktree", action="store_true", help="mission that changes no code")
+    p.add_argument(
+        "--branch",
+        help="name of the squad branch, pushed and used for the PR (default: hj/<squad>/main). "
+             "Must be a valid, new branch name: not existing locally or as a remote-tracking branch, "
+             "and not the default branch",
+    )
+    p.add_argument("--no-worktree", action="store_true", help="mission that changes no code (not with --branch)")
     launch_options(p)
     p = add("worker", cmd_worker, "lead: start a worker")
     p.add_argument("squad")
     p.add_argument("role")
     p.add_argument("--task-file", required=True)
-    p.add_argument("--worktree", action="store_true", help="own worktree for a worker that changes code")
+    p.add_argument(
+        "--worktree", action="store_true",
+        help="own worktree for a worker that changes code; its branch hj/<squad>/<role> is local-only "
+             f"(pushRemote is set to {LOCAL_ONLY_REMOTE!r}, so a bare `git push` fails)",
+    )
     launch_options(p)
     p = add("release", cmd_release, "lead: stop a worker whose role is finished")
     p.add_argument("squad")
