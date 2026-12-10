@@ -82,7 +82,7 @@ hj artifact remove <number>
 
 ## Completion / close
 
-1. Read lead report; verify each goal's evidence, not-verified items, and PR state. Spot-check important points. Send back if missing.
+1. Read lead report; verify each goal's evidence, not-verified items, and PR state. If lead worked solo, check that an independent `review` worker reviewed it. Spot-check important points. Send back if missing.
 2. Report result and decisions needed to user. User merges.
 3. Close timing depends on whether the mission has a PR:
    - **Missions with a PR**: Do not auto-close (`hj close <squad>`) when a PR is opened. Keep the squad active so PR review responses, CI adjustments, and additional fixes continue in the same squad. Run `hj close <squad>` and tell the user only after the PR is merged (or closed), or after the user explicitly instructs completion/close.
