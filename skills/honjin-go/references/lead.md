@@ -58,7 +58,7 @@ Workers may send an optional handoff note before a planned worker or CLI transit
 
 1. Verify each goal by executing its verification method. Mark only satisfied goals: `hj state <squad> --goal-done <n>`. Worker "done" is not evidence.
 2. Pass project checks (lint/tests/etc.).
-3. If code changed, push the squad branch (`branch` in `hj state <squad>`) and open a PR from it (within allowed permissions). Check CI. **Do not merge.**
+3. If code changed, push the squad branch (`branch` in `hj state <squad>`) and open a PR from it (within allowed permissions). `hj` creates it without an upstream, so push it the first time with `git push -u origin <branch>`. Check CI. **Do not merge.**
    - Use `HJ-N` (not `#N`) in PR title/body/comments and commits.
    - If PR addresses an issue (or adds fix to existing PR), send pmo `[report]` with `HJ-N` and PR URL. Omit unfixed/partially fixed issues.
    - If PR is closed without merge, tell pmo.
