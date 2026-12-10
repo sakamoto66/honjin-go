@@ -284,14 +284,20 @@ class SquadBranchName(SquadCreateBase):
     def setUp(self):
         super().setUp()
         self.workspaces = []
+        self.closed_workspaces = []
         self.spawned = []
+        self.fail_on = None
 
     def fake_herdr(self, *args):
         if args[:2] == ("workspace", "create"):
+            if self.fail_on == "workspace":
+                raise hj.Fail("herdr down")
             self.workspaces.append(args)
             return {"workspace": {"workspace_id": "w1"}, "root_pane": {"pane_id": "lead"}}
         if args[:2] == ("workspace", "list"):
             return {"workspaces": []}
+        if args[:2] == ("workspace", "close"):
+            self.closed_workspaces.append(args[2])
         return {}
 
     def fake_labeled(self, label, root=None, pane_list=None):
@@ -301,6 +307,8 @@ class SquadBranchName(SquadCreateBase):
         return None
 
     def fake_spawn(self, root, name, *args, **kwargs):
+        if self.fail_on == "spawn":
+            raise hj.Fail("spawn failed")
         self.spawned.append(name)
         return f"pane-{name}"
 
@@ -408,10 +416,89 @@ class SquadBranchName(SquadCreateBase):
             with self.subTest(name=name):
                 self.assert_refused(name, "default branch")
 
-    def test_worker_branch_names_are_refused(self):
-        for name in ("hj", "hj/abc", "hj/abc/impl"):
+    def test_hj_names_are_reserved(self):
+        for name in ("hj", "hj/abc", "hj/abc/main", "hj/abc/impl", "hj/xyz", "hj/xyz/main"):
             with self.subTest(name=name):
-                self.assert_refused(name, "collides with the worker branches")
+                self.assert_refused(name, "is reserved")
+
+    def test_names_clashing_with_existing_branches_are_refused(self):
+        self.git("branch", "feature/x", self.local)
+        self.git("branch", "topic", self.local)
+        self.git("update-ref", "refs/remotes/origin/release/1", self.local)
+        self.git("update-ref", "refs/remotes/origin/fix", self.local)
+        for name, message in (
+            ("feature", "existing branch 'feature/x' locally"),
+            ("topic/a", "existing branch 'topic' locally"),
+            ("release", "existing branch 'release/1' on remote 'origin'"),
+            ("fix/a/b", "existing branch 'fix' on remote 'origin'"),
+        ):
+            with self.subTest(name=name):
+                self.assert_refused(name, message)
+
+    def test_leftover_worktree_directory_is_refused(self):
+        leftover = self.worktrees / f"project-{hj.honjin_name(self.root)[-4:]}" / "abc" / "main"
+        leftover.mkdir(parents=True)
+        code, err = self.squad_create("--branch", "feature/x")
+        self.assertEqual(code, 1)
+        self.assertIn("already exists", err)
+        self.assertFalse(self.ref_exists("refs/heads/feature/x"))
+        self.assertFalse(hj.squad_path(self.root, "abc").exists())
+        self.assertEqual(self.workspaces, [])
+
+    def test_branch_outside_git_is_refused(self):
+        self.root = self.container / "plain"
+        self.root.mkdir()
+        code, err = self.squad_create("--branch", "feature/x")
+        self.assertEqual(code, 1)
+        self.assertIn("needs a git repository", err)
+        self.assertFalse(hj.squad_path(self.root, "abc").exists())
+        self.assertEqual(self.workspaces, [])
+
+    def assert_rolled_back(self, step):
+        self.fail_on = step
+        code, err = self.squad_create("--branch", "feature/x")
+        self.assertEqual(code, 1)
+        self.assertIn("failed" if step == "spawn" else "herdr down", err)
+        self.assertFalse(self.ref_exists("refs/heads/feature/x"))
+        self.assertFalse((self.worktrees / f"project-{hj.honjin_name(self.root)[-4:]}" / "abc").exists())
+        self.assertNotIn("abc/main", self.git("worktree", "list"))
+        self.assertFalse(hj.squad_path(self.root, "abc").exists())
+        # The same command succeeds once the failure is gone.
+        self.fail_on = None
+        code, err = self.squad_create("--branch", "feature/x")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(hj.load_squad(self.root, "abc")["branch"], "feature/x")
+
+    def test_new_branch_is_removed_when_the_workspace_cannot_be_created(self):
+        self.assert_rolled_back("workspace")
+
+    def test_new_branch_is_removed_when_the_lead_cannot_be_started(self):
+        self.assert_rolled_back("spawn")
+        self.assertEqual(self.closed_workspaces, ["w1"])
+
+    def test_default_branch_is_kept_when_creation_fails(self):
+        self.fail_on = "spawn"
+        code, _ = self.squad_create()
+        self.assertEqual(code, 1)
+        self.assertTrue(self.ref_exists("refs/heads/hj/abc/main"))
+        self.assertFalse(hj.squad_path(self.root, "abc").exists())
+
+    def test_created_branches_have_no_upstream(self):
+        self.assertEqual(self.squad_create("--branch", "feature/x")[0], 0)
+        self.assertEqual(self.worker()[0], 0)
+        for branch in ("feature/x", "hj/abc/impl"):
+            with self.subTest(branch=branch):
+                for key in ("remote", "merge"):
+                    self.assertEqual(subprocess.run(
+                        ["git", "config", "--get", f"branch.{branch}.{key}"], cwd=self.root, capture_output=True,
+                    ).returncode, 1)
+
+    def test_default_squad_branch_has_no_upstream(self):
+        self.assertEqual(self.squad_create()[0], 0)
+        self.assertEqual(self.git("rev-parse", "refs/heads/hj/abc/main"), self.upstream)
+        self.assertEqual(subprocess.run(
+            ["git", "config", "--get", "branch.hj/abc/main.merge"], cwd=self.root, capture_output=True,
+        ).returncode, 1)
 
     def test_branch_with_no_worktree_is_refused(self):
         code, err = self.squad_create("--branch", "feature/x", "--no-worktree")
